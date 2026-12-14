@@ -158,10 +158,13 @@ export default function App() {
   const commitTimerRef = useRef<number>(0)
 
   const meta = ENGINE_MAP[studio.engineId]
-  const supportedMime = useMemo(() => bestMime(), [])
   const capture = useMemo(
     () => computeCaptureSize(stageSize.width, stageSize.height, recSettings.height),
     [stageSize.width, stageSize.height, recSettings.height],
+  )
+  const supportedMime = useMemo(
+    () => bestMime(capture.width, capture.height),
+    [capture.width, capture.height],
   )
   const recordingSupported = typeof MediaRecorder !== 'undefined'
 
@@ -758,7 +761,21 @@ export default function App() {
     recordCanvas.width = size.width
     recordCanvas.height = size.height
     const recordCtx = recordCanvas.getContext('2d', { alpha: false })
-    recordCtx?.fillRect(0, 0, size.width, size.height)
+    if (recordCtx) {
+      recordCtx.fillRect(0, 0, size.width, size.height)
+      // Seed the recording with the current frame so the first captured frame is artwork, not black.
+      // The present canvas is used when available because WebGL engine buffers are cleared
+      // after presentation; the present canvas always holds the last composited frame.
+      const seedSource = presentRef.current && presentRef.current.width > 0 ? presentRef.current : engine.canvas
+      compositorRef.current?.draw(
+        recordCtx,
+        seedSource,
+        size.width,
+        size.height,
+        studioRef.current.post,
+        engine.pixelated,
+      )
+    }
     if (!recorderRef.current) recorderRef.current = new CanvasRecorder()
     recordingRef.current = true
     setRecElapsed(0)

@@ -10,8 +10,8 @@ Everything runs locally in the browser: no backend, accounts, API keys or cloud 
 
 - Node.js 20.19+ or 22.12+
 - npm
-- A WebGL2-capable browser (Chrome/Edge/Firefox). Recording uses `MediaRecorder`, so
-  WebM support is browser-dependent.
+- A WebGL2-capable browser (Chrome/Edge/Firefox). Recording uses `MediaRecorder`;
+  MP4/H.264 is preferred and WebM/VP9 is the fallback.
 
 ## Run locally
 
@@ -78,8 +78,9 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
 
 - **PNG still** — standard 16:9 frames at 720p, 1080p, 1440p or 4K. The preview is
   center-cropped to the export aspect, so no stretching occurs.
-- **WebM video** — 24/30/60 fps, duration and optional countdown; uses the best
-  VP9/VP8 `MediaRecorder` codec the browser reports. Auto-stop ends the take.
+- **MP4 video** — 24/30/60 fps, duration and optional countdown, encoded as
+  H.264/MP4 through `MediaRecorder`. Browsers without an MP4 encoder fall back to
+  WebM/VP9 automatically. Auto-stop ends the take.
 - **PNG sequence** — deterministic frame-by-frame render at a fixed `1/fps` step,
   packaged as a dependency-free store-only ZIP. Frame caps protect against oversized
   exports (600 frames at 720p, 360 at 1080p, 180 at 1440p, 90 at 4K).
@@ -137,6 +138,7 @@ post-processing, recording and still export identical across engines.
   fractions for interactivity; capture re-renders at the requested size.
 - PNG sequence export holds frames in memory before zipping — the frame caps keep
   memory bounded, and very long 4K sequences are intentionally refused.
-- WebM metadata may not include a duration until played; `ffprobe` can still read the
-  stream. MP4 is not encoded natively.
+- MediaRecorder output depends on the browser's encoders: Chrome/Edge record MP4
+  (H.264), while browsers without an MP4 encoder produce WebM/VP9. Metadata may not
+  include a duration until the file is played or probed with `ffprobe`.
 - Cellular automata and particles are CPU-bound; large preview sizes reduce frame rate.

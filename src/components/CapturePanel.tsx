@@ -293,8 +293,8 @@ export function CapturePanel({
         <CircleHelp size={13} /> Shortcuts & about
       </button>
       <div className="support-note">
-        {recSettings.duration === 0 ? 'Duration 0 is manual.' : 'Recording stops automatically.'} WebCodecs is not
-        required. MP4 appears only when the browser supports native MP4 recording.
+        {recSettings.duration === 0 ? 'Duration 0 is manual.' : 'Recording stops automatically.'} MP4 (H.264) is
+        preferred; browsers without an MP4 encoder fall back to WebM/VP9.
       </div>
     </>
   )

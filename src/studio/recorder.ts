@@ -1,16 +1,26 @@
 import type { RecordingSettings } from './types'
 
-const CANDIDATES = [
-  'video/webm;codecs=vp9',
-  'video/webm;codecs=vp8',
-  'video/webm',
-  'video/mp4;codecs=avc1.42E01E',
-  'video/mp4',
-]
+function mimeCandidates(width: number, height: number): string[] {
+  const largeFrame = width * height > 1920 * 1080
+  return [
+    ...(largeFrame
+      ? [
+          'video/mp4;codecs=avc1.640033',
+          'video/mp4;codecs=avc1.64002a',
+          'video/mp4;codecs=avc1.640028',
+        ]
+      : ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1.4D401E']),
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ]
+}
 
-export function bestMime(): string {
+export function bestMime(width = 1920, height = 1080): string {
   if (typeof MediaRecorder === 'undefined') return ''
-  return CANDIDATES.find((mime) => MediaRecorder.isTypeSupported(mime)) ?? ''
+  return mimeCandidates(width, height).find((mime) => MediaRecorder.isTypeSupported(mime)) ?? ''
 }
 
 export function extensionFor(mime: string): string {
@@ -31,6 +41,8 @@ export type RecordResult = {
 export class CanvasRecorder {
   private recorder: MediaRecorder | null = null
   private stream: MediaStream | null = null
+  private canvasTrack: CanvasCaptureMediaStreamTrack | null = null
+  private frameTimer: number | null = null
   private chunks: Blob[] = []
   private startedAt = 0
   private width = 0
@@ -54,10 +66,31 @@ export class CanvasRecorder {
       throw new Error('Canvas video recording is not supported in this browser.')
     }
     this.stopStream()
-    canvas.width = width
-    canvas.height = height
-    const stream = canvas.captureStream(settings.fps)
-    const mime = settings.mime || bestMime()
+    // Only assign dimensions when needed: assigning canvas.width/height clears the
+    // bitmap even when the values are unchanged, which would drop the seed frame.
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+
+    // Prefer manual frame requests: captureStream(0) lets us request frames at the
+    // chosen fps instead of sampling whatever the display refresh happens to do.
+    // Browsers without requestFrame() fall back to the timed captureStream(fps).
+    let stream: MediaStream | null = null
+    let canvasTrack: CanvasCaptureMediaStreamTrack | null = null
+    try {
+      const manualStream = canvas.captureStream(0)
+      const track = manualStream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
+      if (track && typeof track.requestFrame === 'function') {
+        stream = manualStream
+        canvasTrack = track
+      } else {
+        manualStream.getTracks().forEach((t) => t.stop())
+      }
+    } catch {
+      canvasTrack = null
+    }
+    stream ??= canvas.captureStream(settings.fps)
+
+    const mime = settings.mime || bestMime(width, height)
     const options: MediaRecorderOptions = {}
     if (mime) options.mimeType = mime
     const bitrate = Math.round(Math.min(40_000_000, Math.max(4_000_000, width * height * settings.fps * 0.12)))
@@ -65,6 +98,7 @@ export class CanvasRecorder {
     const recorder = new MediaRecorder(stream, options)
     this.recorder = recorder
     this.stream = stream
+    this.canvasTrack = canvasTrack
     this.chunks = []
     this.startedAt = performance.now()
     this.width = width
@@ -96,7 +130,19 @@ export class CanvasRecorder {
       this.onDone?.(result)
       this.onDone = null
     }
-    recorder.start(1000)
+    recorder.start(250)
+    if (canvasTrack) {
+      const track = canvasTrack
+      const requestFrame = () => {
+        try {
+          track.requestFrame()
+        } catch {
+          // The track may already be stopping; the recorder's onstop cleans up.
+        }
+      }
+      requestFrame()
+      this.frameTimer = window.setInterval(requestFrame, Math.max(1, 1000 / settings.fps))
+    }
   }
 
   stop(): void {
@@ -106,6 +152,11 @@ export class CanvasRecorder {
   }
 
   private stopStream(): void {
+    if (this.frameTimer !== null) {
+      window.clearInterval(this.frameTimer)
+      this.frameTimer = null
+    }
+    this.canvasTrack = null
     this.stream?.getTracks().forEach((track) => track.stop())
     this.stream = null
   }
