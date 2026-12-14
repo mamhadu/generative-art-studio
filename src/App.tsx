@@ -145,6 +145,7 @@ export default function App() {
   const toastTimer = useRef<number>(0)
   const recTimer = useRef<number>(0)
   const autoStopTimer = useRef<number>(0)
+  const stopWatchdogTimer = useRef<number>(0)
   const countdownCancelRef = useRef(false)
   const engineErrorRef = useRef(false)
   const lastRecordingUrlRef = useRef('')
@@ -726,17 +727,31 @@ export default function App() {
       recordingRef.current = false
       return
     }
-    if (recorderRef.current?.active) {
-      recorderRef.current.stop()
-      setRecState('processing')
-    }
+    const recorder = recorderRef.current
     recordingRef.current = false
+    // Always finalize when we believe a take is running, even if the recorder
+    // reports inactive (e.g. a WebCodecs encoder that errored into 'closed'):
+    // stop() flushes whatever was captured, and the watchdog below guarantees
+    // the UI can never wedge in REC/ENCODING if the callback never arrives.
+    if (recorder && (recorder.active || recStateRef.current === 'recording')) {
+      recorder.stop()
+      setRecState('processing')
+      window.clearTimeout(stopWatchdogTimer.current)
+      stopWatchdogTimer.current = window.setTimeout(() => {
+        if (recStateRef.current === 'processing') {
+          setRecState('idle')
+          restorePreviewSize()
+          notify('Recording could not be finalized. Try a shorter or lower-resolution take.', 'error')
+        }
+      }, 8000)
+    }
     restorePreviewSize()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const startRecording = async () => {
     if (!recordingSupported) {
-      notify('MediaRecorder is not supported in this browser', 'error')
+      notify('Video recording is not supported in this browser', 'error')
       return
     }
     const engine = engineRef.current
@@ -804,6 +819,7 @@ export default function App() {
     try {
       await recorderRef.current.start(recordCanvas, size.width, size.height, { ...settings, mime: supportedMime }, (result) => {
         recordingRef.current = false
+        window.clearTimeout(stopWatchdogTimer.current)
         window.clearInterval(recTimer.current)
         setRecElapsed(result.seconds)
         setRecState('idle')

@@ -97,7 +97,10 @@ export class CanvasRecorder {
 
   get active(): boolean {
     if (this.webCodecs) {
-      return !!this.encoder && this.encoder.state === 'configured' && !this.stopping
+      // Do not gate on encoder.state: a fatal encode error moves the encoder to
+      // 'closed', and treating that as inactive would leave the UI stuck in REC
+      // because stop() (which finalizes whatever was encoded) would never run.
+      return !!this.encoder && !this.stopping
     }
     return !!this.recorder && this.recorder.state === 'recording'
   }
@@ -312,7 +315,12 @@ export class CanvasRecorder {
       const muxer = this.muxer
       void (async () => {
         try {
-          await encoder.flush()
+          // Some engines never resolve flush() after an error or with an empty
+          // queue; never let finalization hang on it.
+          await Promise.race([
+            encoder.flush().catch(() => undefined),
+            new Promise<void>((resolve) => window.setTimeout(resolve, 3000)),
+          ])
         } catch {
           // Finalize whatever was encoded.
         }
