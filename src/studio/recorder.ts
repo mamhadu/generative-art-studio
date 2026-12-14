@@ -1,6 +1,14 @@
-import { ArrayBufferTarget, Muxer } from 'mp4-muxer'
 import type { RecordingSettings } from './types'
 
+/**
+ * MIME candidates in preference order for a given capture size.
+ *
+ * MP4 (H.264) is only ever used when the browser natively reports it as
+ * supported by MediaRecorder. Some browsers (notably Firefox on Linux) have
+ * no MP4 encoder at all — asking them for one throws
+ * "no supported media source / format and mime type" errors, so those
+ * browsers simply fall through to the WebM candidates below.
+ */
 function mimeCandidates(width: number, height: number): string[] {
   const largeFrame = width * height > 1920 * 1080
   return [
@@ -19,45 +27,14 @@ function mimeCandidates(width: number, height: number): string[] {
   ]
 }
 
+/** Best MediaRecorder MIME type this browser natively supports, or '' if none. */
 export function bestMime(width = 1920, height = 1080): string {
   if (typeof MediaRecorder === 'undefined') return ''
   return mimeCandidates(width, height).find((mime) => MediaRecorder.isTypeSupported(mime)) ?? ''
 }
 
-function avcCodecCandidates(width: number, height: number): string[] {
-  const largeFrame = width * height > 1920 * 1080
-  return largeFrame
-    ? ['avc1.640033', 'avc1.64002a', 'avc1.640028']
-    : ['avc1.640028', 'avc1.64002a', 'avc1.42002a', 'avc1.4d402a']
-}
-
 function bitrateFor(width: number, height: number, fps: number): number {
   return Math.round(Math.min(40_000_000, Math.max(4_000_000, width * height * fps * 0.12)))
-}
-
-/**
- * Whether this browser can encode H.264 through WebCodecs. Used for the capture
- * panel label and as an MP4 fallback when MediaRecorder has no MP4 encoder
- * (for example some Firefox/Linux builds, which otherwise only produce WebM).
- */
-export async function supportsWebCodecsMp4(width = 1920, height = 1080, fps = 30): Promise<boolean> {
-  if (typeof VideoEncoder === 'undefined') return false
-  for (const codec of avcCodecCandidates(width, height)) {
-    try {
-      const support = await VideoEncoder.isConfigSupported({
-        codec,
-        width,
-        height,
-        bitrate: bitrateFor(width, height, fps),
-        framerate: fps,
-        latencyMode: 'quality',
-      })
-      if (support.supported) return true
-    } catch {
-      // Try the next candidate.
-    }
-  }
-  return false
 }
 
 export function extensionFor(mime: string): string {
@@ -75,10 +52,14 @@ export type RecordResult = {
   filename: string
 }
 
+type CaptureStream = {
+  stream: MediaStream
+  canvasTrack: CanvasCaptureMediaStreamTrack | null
+}
+
 export class CanvasRecorder {
   private recorder: MediaRecorder | null = null
   private stream: MediaStream | null = null
-  private canvasTrack: CanvasCaptureMediaStreamTrack | null = null
   private frameTimer: number | null = null
   private chunks: Blob[] = []
   private startedAt = 0
@@ -88,32 +69,18 @@ export class CanvasRecorder {
   private mime = ''
   private onDone: ((result: RecordResult) => void) | null = null
 
-  // WebCodecs MP4 path
-  private encoder: VideoEncoder | null = null
-  private muxer: Muxer<ArrayBufferTarget> | null = null
-  private webCodecs = false
-  private stopping = false
-  private encodeError: unknown = null
-
   get active(): boolean {
-    if (this.webCodecs) {
-      // Do not gate on encoder.state: a fatal encode error moves the encoder to
-      // 'closed', and treating that as inactive would leave the UI stuck in REC
-      // because stop() (which finalizes whatever was encoded) would never run.
-      return !!this.encoder && !this.stopping
-    }
     return !!this.recorder && this.recorder.state === 'recording'
   }
 
-  async start(
+  start(
     canvas: HTMLCanvasElement,
     width: number,
     height: number,
     settings: RecordingSettings,
     onDone: (result: RecordResult) => void,
-  ): Promise<void> {
-    this.discardMediaRecorder()
-    this.discardWebCodecs()
+  ): void {
+    this.discard()
     // Only assign dimensions when needed: assigning canvas.width/height clears the
     // bitmap even when the values are unchanged, which would drop the seed frame.
     if (canvas.width !== width) canvas.width = width
@@ -122,60 +89,86 @@ export class CanvasRecorder {
     this.width = width
     this.height = height
     this.fps = settings.fps
-    this.mime = ''
     this.onDone = onDone
-
-    // MediaRecorder MP4 is preferred where the browser offers it. Where it does
-    // not (which otherwise leaves only WebM), encode H.264 with WebCodecs and
-    // mux a real MP4 in the page instead.
-    const mediaRecorderMime = bestMime(width, height)
-    if (!mediaRecorderMime.includes('mp4')) {
-      if (await this.tryStartWebCodecs(canvas, settings)) return
-    }
-    this.startMediaRecorder(canvas, settings, mediaRecorderMime)
+    this.startMediaRecorder(canvas, settings)
   }
 
-  private startMediaRecorder(
-    canvas: HTMLCanvasElement,
-    settings: RecordingSettings,
-    mediaRecorderMime: string,
-  ): void {
-    if (typeof MediaRecorder === 'undefined' || !canvas.captureStream) {
-      throw new Error('Canvas video recording is not supported in this browser.')
-    }
-    const { width, height } = this
-
-    // Prefer manual frame requests: captureStream(0) lets us request frames at the
-    // chosen fps instead of sampling whatever the display refresh happens to do.
-    // Browsers without requestFrame() fall back to the timed captureStream(fps).
-    let stream: MediaStream | null = null
-    let canvasTrack: CanvasCaptureMediaStreamTrack | null = null
+  /**
+   * Capture stream for the canvas. Prefer manual frame requests:
+   * captureStream(0) lets us request frames at the chosen fps instead of
+   * sampling whatever the display refresh happens to do. Browsers without
+   * requestFrame() fall back to the timed captureStream(fps).
+   */
+  private createCaptureStream(canvas: HTMLCanvasElement, fps: number): CaptureStream {
     try {
       const manualStream = canvas.captureStream(0)
       const track = manualStream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
       if (track && typeof track.requestFrame === 'function') {
-        stream = manualStream
-        canvasTrack = track
-      } else {
-        manualStream.getTracks().forEach((t) => t.stop())
+        return { stream: manualStream, canvasTrack: track }
       }
+      manualStream.getTracks().forEach((t) => t.stop())
     } catch {
-      canvasTrack = null
+      // Fall through to the timed variant.
     }
-    stream ??= canvas.captureStream(settings.fps)
+    return { stream: canvas.captureStream(fps), canvasTrack: null }
+  }
 
-    const options: MediaRecorderOptions = {}
-    if (mediaRecorderMime) options.mimeType = mediaRecorderMime
-    options.videoBitsPerSecond = bitrateFor(width, height, settings.fps)
-    const recorder = new MediaRecorder(stream, options)
+  private startMediaRecorder(canvas: HTMLCanvasElement, settings: RecordingSettings): void {
+    if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+      throw new Error('Video recording is not supported in this browser.')
+    }
+    const { width, height } = this
+
+    // Try each natively supported MIME type in preference order (MP4 first,
+    // WebM fallback). A browser may report a type as supported yet still
+    // reject it in the constructor (or at start()), so construction/start is
+    // part of the try and we simply move on to the next candidate. If nothing
+    // is reported supported, one last attempt with no mimeType lets the
+    // browser pick its own default.
+    const candidates = mimeCandidates(width, height).filter((mime) => MediaRecorder.isTypeSupported(mime))
+    candidates.push('')
+
+    let lastError: unknown = null
+    for (const mime of candidates) {
+      const { stream, canvasTrack } = this.createCaptureStream(canvas, settings.fps)
+      try {
+        const options: MediaRecorderOptions = { videoBitsPerSecond: bitrateFor(width, height, settings.fps) }
+        if (mime) options.mimeType = mime
+        const recorder = new MediaRecorder(stream, options)
+        this.attachRecorder(recorder, stream, canvasTrack, mime || recorder.mimeType)
+        recorder.start(250)
+        this.startFrameRequests(canvasTrack, settings.fps)
+        return
+      } catch (error) {
+        // Unsupported format/mime type in this browser — stop this stream and
+        // try the next candidate (which eventually reaches WebM).
+        lastError = error
+        stream.getTracks().forEach((track) => track.stop())
+        this.recorder = null
+        this.stream = null
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Video recording is not supported in this browser.')
+  }
+
+  private attachRecorder(
+    recorder: MediaRecorder,
+    stream: MediaStream,
+    canvasTrack: CanvasCaptureMediaStreamTrack | null,
+    requestedMime: string,
+  ): void {
     this.recorder = recorder
     this.stream = stream
-    this.canvasTrack = canvasTrack
     this.chunks = []
     this.startedAt = performance.now()
-    this.mime = recorder.mimeType || mediaRecorderMime || 'video/webm'
+    // recorder.mimeType is the actually-selected container/codec — trust it
+    // over the request so the saved extension always matches the bytes.
+    this.mime = recorder.mimeType || requestedMime || 'video/webm'
     recorder.ondataavailable = (event) => {
       if (event.data && event.data.size) this.chunks.push(event.data)
+    }
+    recorder.onerror = (event) => {
+      console.error('MediaRecorder error:', event)
     }
     recorder.onstop = () => {
       const seconds = (performance.now() - this.startedAt) / 1000
@@ -195,203 +188,40 @@ export class CanvasRecorder {
       this.chunks = []
       this.recorder = null
       this.stopStream()
-      this.onDone?.(result)
+      const done = this.onDone
       this.onDone = null
-    }
-    recorder.start(250)
-    if (canvasTrack) {
-      const track = canvasTrack
-      const requestFrame = () => {
-        try {
-          track.requestFrame()
-        } catch {
-          // The track may already be stopping; the recorder's onstop cleans up.
-        }
-      }
-      requestFrame()
-      this.frameTimer = window.setInterval(requestFrame, Math.max(1, 1000 / settings.fps))
+      done?.(result)
     }
   }
 
-  private async tryStartWebCodecs(canvas: HTMLCanvasElement, settings: RecordingSettings): Promise<boolean> {
-    if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return false
-    const { width, height } = this
-    const bitrate = bitrateFor(width, height, settings.fps)
-
-    let chosen: VideoEncoderConfig | null = null
-    for (const codec of avcCodecCandidates(width, height)) {
-      const config: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        bitrate,
-        framerate: settings.fps,
-        latencyMode: 'quality',
-      }
+  private startFrameRequests(canvasTrack: CanvasCaptureMediaStreamTrack | null, fps: number): void {
+    if (!canvasTrack) return
+    const requestFrame = () => {
       try {
-        const support = await VideoEncoder.isConfigSupported(config)
-        if (support.supported) {
-          chosen = config
-          break
-        }
+        canvasTrack.requestFrame()
       } catch {
-        // Try the next candidate.
+        // The track may already be stopping; the recorder's onstop cleans up.
       }
     }
-    if (!chosen) return false
-
-    const target = new ArrayBufferTarget()
-    const muxer = new Muxer<ArrayBufferTarget>({
-      target,
-      video: { codec: 'avc', width, height, frameRate: settings.fps },
-      fastStart: 'in-memory',
-      firstTimestampBehavior: 'strict',
-    })
-
-    let encoder: VideoEncoder
-    try {
-      encoder = new VideoEncoder({
-        output: (chunk, meta) => {
-          try {
-            muxer.addVideoChunk(chunk, meta)
-          } catch (error) {
-            this.encodeError ??= error
-          }
-        },
-        error: (error) => {
-          this.encodeError ??= error
-        },
-      })
-      encoder.configure(chosen)
-    } catch {
-      return false
-    }
-
-    this.encoder = encoder
-    this.muxer = muxer
-    this.webCodecs = true
-    this.stopping = false
-    this.encodeError = null
-    this.mime = 'video/mp4'
-    this.startedAt = performance.now()
-
-    const fps = settings.fps
-    const frameDurationUs = Math.round(1_000_000 / fps)
-    const captureFrame = () => {
-      if (!this.encoder || this.stopping) return
-      // Slow encoders drop frames rather than falling behind indefinitely.
-      if (this.encoder.encodeQueueSize > 5) return
-      const elapsedUs = (performance.now() - this.startedAt) * 1000
-      const frameIndex = Math.round(elapsedUs / frameDurationUs)
-      const timestamp = frameIndex * frameDurationUs
-      let frame: VideoFrame
-      try {
-        frame = new VideoFrame(canvas, { timestamp, duration: frameDurationUs })
-      } catch {
-        return
-      }
-      try {
-        encoder.encode(frame, { keyFrame: frameIndex % fps === 0 })
-      } catch (error) {
-        this.encodeError ??= error
-      } finally {
-        frame.close()
-      }
-    }
-    captureFrame()
-    this.frameTimer = window.setInterval(captureFrame, Math.max(1, 1000 / fps))
-    return true
+    requestFrame()
+    this.frameTimer = window.setInterval(requestFrame, Math.max(1, 1000 / fps))
   }
 
   stop(): void {
-    if (this.webCodecs && this.encoder) {
-      if (this.stopping) return
-      this.stopping = true
-      if (this.frameTimer !== null) {
-        window.clearInterval(this.frameTimer)
-        this.frameTimer = null
-      }
-      const encoder = this.encoder
-      const muxer = this.muxer
-      void (async () => {
-        try {
-          // Some engines never resolve flush() after an error or with an empty
-          // queue; never let finalization hang on it.
-          await Promise.race([
-            encoder.flush().catch(() => undefined),
-            new Promise<void>((resolve) => window.setTimeout(resolve, 3000)),
-          ])
-        } catch {
-          // Finalize whatever was encoded.
-        }
-        try {
-          encoder.close()
-        } catch {
-          // Already closed.
-        }
-        let blob: Blob | null = null
-        if (muxer) {
-          try {
-            muxer.finalize()
-            blob = new Blob([muxer.target.buffer], { type: 'video/mp4' })
-          } catch (error) {
-            this.encodeError ??= error
-          }
-        }
-        this.encoder = null
-        this.muxer = null
-        this.webCodecs = false
-        if (this.encodeError) console.error('Video encoding error:', this.encodeError)
-        const seconds = (performance.now() - this.startedAt) / 1000
-        const finalBlob = blob ?? new Blob([], { type: 'video/mp4' })
-        const result: RecordResult = {
-          blob: finalBlob,
-          url: URL.createObjectURL(finalBlob),
-          mime: 'video/mp4',
-          width: this.width,
-          height: this.height,
-          fps: this.fps,
-          seconds,
-          filename: `generative-art-${Date.now()}.mp4`,
-        }
-        const done = this.onDone
-        this.onDone = null
-        done?.(result)
-      })()
-      return
-    }
     if (this.recorder && this.recorder.state !== 'inactive') {
       this.recorder.stop()
     }
   }
 
-  private discardMediaRecorder(): void {
-    if (this.frameTimer !== null && !this.webCodecs) {
+  private discard(): void {
+    if (this.frameTimer !== null) {
       window.clearInterval(this.frameTimer)
       this.frameTimer = null
     }
-    this.canvasTrack = null
     this.stream?.getTracks().forEach((track) => track.stop())
     this.stream = null
     this.recorder = null
-  }
-
-  private discardWebCodecs(): void {
-    if (this.frameTimer !== null && this.webCodecs) {
-      window.clearInterval(this.frameTimer)
-      this.frameTimer = null
-    }
-    if (this.encoder) {
-      try {
-        this.encoder.close()
-      } catch {
-        // Already closed.
-      }
-    }
-    this.encoder = null
-    this.muxer = null
-    this.webCodecs = false
-    this.stopping = false
+    this.chunks = []
   }
 
   private stopStream(): void {
@@ -399,17 +229,12 @@ export class CanvasRecorder {
       window.clearInterval(this.frameTimer)
       this.frameTimer = null
     }
-    this.canvasTrack = null
     this.stream?.getTracks().forEach((track) => track.stop())
     this.stream = null
   }
 
   dispose(): void {
-    const wasWebCodecs = this.webCodecs
     this.stop()
-    this.discardMediaRecorder()
-    // A stopping WebCodecs encoder finalizes asynchronously; closing it here
-    // would discard the queued frames, so let stop() own the cleanup.
-    if (!wasWebCodecs) this.discardWebCodecs()
+    this.discard()
   }
 }

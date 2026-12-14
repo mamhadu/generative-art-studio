@@ -53,7 +53,7 @@ import type {
 import { createEngine } from './engines/registry'
 import { Compositor } from './studio/compositor'
 import { AudioEngine } from './studio/audio'
-import { CanvasRecorder, bestMime, supportsWebCodecsMp4, type RecordResult } from './studio/recorder'
+import { CanvasRecorder, bestMime, type RecordResult } from './studio/recorder'
 import { buildZip, downloadBlob, type ZipEntry } from './studio/zip'
 import { resolveParams } from './studio/timeline'
 import { addKeyframe } from './studio/timeline'
@@ -163,28 +163,14 @@ export default function App() {
     () => computeCaptureSize(stageSize.width, stageSize.height, recSettings.height),
     [stageSize.width, stageSize.height, recSettings.height],
   )
-  const mediaRecorderMime = useMemo(
+  // Native MediaRecorder support only: bestMime returns an MP4 type when the
+  // browser offers one out of the box, otherwise a WebM type. Nothing is ever
+  // requested that the browser did not report as supported.
+  const supportedMime = useMemo(
     () => bestMime(capture.width, capture.height),
     [capture.width, capture.height],
   )
-  // Browsers whose MediaRecorder lacks MP4 can still record MP4 via WebCodecs.
-  const [webCodecsMp4, setWebCodecsMp4] = useState(false)
-  useEffect(() => {
-    if (mediaRecorderMime.includes('mp4') || typeof VideoEncoder === 'undefined') {
-      setWebCodecsMp4(false)
-      return
-    }
-    let alive = true
-    void supportsWebCodecsMp4(capture.width, capture.height, recSettings.fps).then((supported) => {
-      if (alive) setWebCodecsMp4(supported)
-    })
-    return () => {
-      alive = false
-    }
-  }, [mediaRecorderMime, capture.width, capture.height, recSettings.fps])
-  const supportedMime =
-    mediaRecorderMime.includes('mp4') || webCodecsMp4 ? 'video/mp4;codecs=avc1.640028' : mediaRecorderMime
-  const recordingSupported = typeof MediaRecorder !== 'undefined' || typeof VideoEncoder !== 'undefined'
+  const recordingSupported = typeof MediaRecorder !== 'undefined'
 
   const notify = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     setToast({ message, kind })
@@ -730,9 +716,9 @@ export default function App() {
     const recorder = recorderRef.current
     recordingRef.current = false
     // Always finalize when we believe a take is running, even if the recorder
-    // reports inactive (e.g. a WebCodecs encoder that errored into 'closed'):
-    // stop() flushes whatever was captured, and the watchdog below guarantees
-    // the UI can never wedge in REC/ENCODING if the callback never arrives.
+    // reports inactive: stop() flushes whatever was captured, and the watchdog
+    // below guarantees the UI can never wedge in REC/ENCODING if the callback
+    // never arrives.
     if (recorder && (recorder.active || recStateRef.current === 'recording')) {
       recorder.stop()
       setRecState('processing')
@@ -817,7 +803,7 @@ export default function App() {
       setRecElapsed((performance.now() - started) / 1000)
     }, 200)
     try {
-      await recorderRef.current.start(recordCanvas, size.width, size.height, { ...settings, mime: supportedMime }, (result) => {
+      recorderRef.current.start(recordCanvas, size.width, size.height, { ...settings, mime: supportedMime }, (result) => {
         recordingRef.current = false
         window.clearTimeout(stopWatchdogTimer.current)
         window.clearInterval(recTimer.current)

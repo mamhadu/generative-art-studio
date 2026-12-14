@@ -294,7 +294,7 @@ export function CapturePanel({
       </button>
       <div className="support-note">
         {recSettings.duration === 0 ? 'Duration 0 is manual.' : 'Recording stops automatically.'} MP4 (H.264) is
-        preferred; browsers without an MP4 encoder fall back to WebM/VP9.
+        used only when the browser offers it natively; otherwise recording falls back to WebM (VP9/VP8).
       </div>
     </>
   )

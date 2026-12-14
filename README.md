@@ -78,11 +78,11 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
 
 - **PNG still** — standard 16:9 frames at 720p, 1080p, 1440p or 4K. The preview is
   center-cropped to the export aspect, so no stretching occurs.
-- **MP4 video** — 24/30/60 fps, duration and optional countdown, encoded as
-  H.264/MP4. Where `MediaRecorder` offers MP4 it is used directly; browsers without
-  an MP4 `MediaRecorder` encoder (some Firefox/Linux builds) encode through
-  WebCodecs and mux the MP4 in-page instead. WebM/VP9 is the last-resort fallback.
-  Auto-stop ends the take.
+- **Video recording** — 24/30/60 fps, duration and optional countdown. MP4
+  (H.264) is recorded when the browser offers it natively through
+  `MediaRecorder` (Chrome/Edge/Safari); browsers without an MP4 encoder out of
+  the box (e.g. Firefox on Linux) fall back to WebM (VP9/VP8). Auto-stop ends
+  the take.
 - **PNG sequence** — deterministic frame-by-frame render at a fixed `1/fps` step,
   packaged as a dependency-free store-only ZIP. Frame caps protect against oversized
   exports (600 frames at 720p, 360 at 1080p, 180 at 1440p, 90 at 4K).
@@ -140,8 +140,8 @@ post-processing, recording and still export identical across engines.
   fractions for interactivity; capture re-renders at the requested size.
 - PNG sequence export holds frames in memory before zipping — the frame caps keep
   memory bounded, and very long 4K sequences are intentionally refused.
-- MP4 output depends on the browser's encoders: Chrome/Edge record MP4 (H.264)
-  through `MediaRecorder`; other browsers fall back to in-page WebCodecs encoding,
-  and finally to WebM/VP9. Metadata may not include a duration until the file is
-  played or probed with `ffprobe`.
+- Video container depends on the browser's native `MediaRecorder` encoders:
+  Chrome/Edge/Safari record MP4 (H.264) where offered; browsers without an MP4
+  encoder (e.g. Firefox on Linux) record WebM (VP9/VP8). Metadata may not
+  include a duration until the file is played or probed with `ffprobe`.
 - Cellular automata and particles are CPU-bound; large preview sizes reduce frame rate.
