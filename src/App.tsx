@@ -53,7 +53,7 @@ import type {
 import { createEngine } from './engines/registry'
 import { Compositor } from './studio/compositor'
 import { AudioEngine } from './studio/audio'
-import { CanvasRecorder, bestMime, type RecordResult } from './studio/recorder'
+import { CanvasRecorder, bestMime, supportsWebCodecsMp4, type RecordResult } from './studio/recorder'
 import { buildZip, downloadBlob, type ZipEntry } from './studio/zip'
 import { resolveParams } from './studio/timeline'
 import { addKeyframe } from './studio/timeline'
@@ -162,11 +162,28 @@ export default function App() {
     () => computeCaptureSize(stageSize.width, stageSize.height, recSettings.height),
     [stageSize.width, stageSize.height, recSettings.height],
   )
-  const supportedMime = useMemo(
+  const mediaRecorderMime = useMemo(
     () => bestMime(capture.width, capture.height),
     [capture.width, capture.height],
   )
-  const recordingSupported = typeof MediaRecorder !== 'undefined'
+  // Browsers whose MediaRecorder lacks MP4 can still record MP4 via WebCodecs.
+  const [webCodecsMp4, setWebCodecsMp4] = useState(false)
+  useEffect(() => {
+    if (mediaRecorderMime.includes('mp4') || typeof VideoEncoder === 'undefined') {
+      setWebCodecsMp4(false)
+      return
+    }
+    let alive = true
+    void supportsWebCodecsMp4(capture.width, capture.height, recSettings.fps).then((supported) => {
+      if (alive) setWebCodecsMp4(supported)
+    })
+    return () => {
+      alive = false
+    }
+  }, [mediaRecorderMime, capture.width, capture.height, recSettings.fps])
+  const supportedMime =
+    mediaRecorderMime.includes('mp4') || webCodecsMp4 ? 'video/mp4;codecs=avc1.640028' : mediaRecorderMime
+  const recordingSupported = typeof MediaRecorder !== 'undefined' || typeof VideoEncoder !== 'undefined'
 
   const notify = useCallback((message: string, kind: 'info' | 'error' = 'info') => {
     setToast({ message, kind })
@@ -785,7 +802,7 @@ export default function App() {
       setRecElapsed((performance.now() - started) / 1000)
     }, 200)
     try {
-      recorderRef.current.start(recordCanvas, size.width, size.height, { ...settings, mime: supportedMime }, (result) => {
+      await recorderRef.current.start(recordCanvas, size.width, size.height, { ...settings, mime: supportedMime }, (result) => {
         recordingRef.current = false
         window.clearInterval(recTimer.current)
         setRecElapsed(result.seconds)

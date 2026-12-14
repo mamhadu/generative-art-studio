@@ -206,7 +206,7 @@ export function CapturePanel({
             <Timer size={13} /> Encoding video…
           </button>
         )}
-        {!recordingSupported && <div className="inline-error">MediaRecorder is unavailable in this browser.</div>}
+        {!recordingSupported && <div className="inline-error">Video recording is unavailable in this browser.</div>}
 
         {lastRecording && (
           <div className="last-recording">
