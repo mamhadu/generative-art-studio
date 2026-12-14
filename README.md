@@ -6,6 +6,16 @@ Everything runs locally in the browser: no backend, accounts, API keys or cloud 
 
 **Version 0.2.0** · React 18 + TypeScript + Vite · WebGL2
 
+## Live demo
+
+The studio is published on GitHub Pages — open it in any modern browser, no
+installation required:
+
+**https://mamhadu.github.io/generative-art-studio/**
+
+The site is rebuilt and redeployed automatically on every push to `main`
+(see `.github/workflows/deploy.yml`).
+
 ## Requirements
 
 - Node.js 20.19+ or 22.12+
