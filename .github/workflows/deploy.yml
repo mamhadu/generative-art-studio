@@ -39,3 +39,9 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+        env:
+          # deploy-pages v5 bundles a dependency (@actions/artifact) that still
+          # requires Node's deprecated built-in punycode module, printing a
+          # harmless DEP0040 warning. Upstream issues actions/deploy-pages#413
+          # and #434 track the fix; silence deprecation noise until shipped.
+          NODE_OPTIONS: --no-deprecation
