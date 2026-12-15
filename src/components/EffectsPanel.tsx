@@ -90,7 +90,7 @@ export function EffectsPanel({
         {audio.fileName && <div className="file-name"><Music size={11} /> {audio.fileName}</div>}
         {audioError && <div className="inline-error">{audioError}</div>}
         <div className="audio-meters">
-          {(['level', 'bass', 'mid', 'treble'] as const).map((band) => (
+          {(['level', 'bass', 'mid', 'treble', 'gate'] as const).map((band) => (
             <div key={band} className="meter">
               <span>{band}</span>
               <span className="meter-track"><i style={{ width: `${Math.round(levels[band] * 100)}%` }} /></span>
@@ -146,9 +146,9 @@ export function EffectsPanel({
           onChange={(v) => onAudioChange('mapShift', v)}
         />
         <div className="hint-text">
-          Every engine reacts: parameters tagged LEVEL / BASS / MID / TREBLE in the controls panel are driven by
-          that band. <Sparkles size={11} /> Kick drums drive solver steps, fluid emitters and fractal zoom; melodies
-          reshape fields; highs cycle palettes.
+          Visualizer mode: while modulation is on, tagged parameters auto-adjust to the music and the picture
+          follows the GATE meter — sound brings the graphics up, silence fades the screen to black.{' '}
+          <Sparkles size={11} /> Uncheck a parameter's Auto box in Controls to override it manually.
         </div>
       </Section>
       <div className="audio-disclaimer">

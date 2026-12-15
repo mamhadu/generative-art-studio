@@ -30,22 +30,26 @@ export function ParameterPanel({
   timeline,
   playhead,
   paletteId,
+  audioOverrides,
   onChange,
   onKeyframe,
   onResetParam,
   onPalette,
   onResetAll,
+  onAudioAutoChange,
 }: {
   engineId: EngineId
   params: ParamMap
   timeline: TimelineState
   playhead: number
   paletteId: string
+  audioOverrides: Record<string, boolean>
   onChange: (key: string, value: number) => void
   onKeyframe: (key: string, value: number) => void
   onResetParam: (def: ParamDef) => void
   onPalette: (id: string) => void
   onResetAll: () => void
+  onAudioAutoChange: (key: string, auto: boolean) => void
 }) {
   const meta = ENGINE_MAP[engineId]
   const groups = groupParams(meta.params)
@@ -94,6 +98,10 @@ export function ParameterPanel({
                   trackActive={frames.length > 0}
                   keyedAtPlayhead={keyed}
                   audioTag={def.audio ? def.audio.toUpperCase() : undefined}
+                  audioAuto={def.audio ? audioOverrides[trackKey(engineId, def.key)] !== false : undefined}
+                  onAudioAutoChange={
+                    def.audio ? (auto) => onAudioAutoChange(def.key, auto) : undefined
+                  }
                   onReset={() => onResetParam(def)}
                 />
               )
@@ -132,6 +140,15 @@ export function ParameterPanel({
                 onKeyframe={() => onKeyframe(def.key, value)}
                 trackActive={frames.length > 0}
                 keyedAtPlayhead={frames.some((f) => Math.abs(f.t - playhead) < 0.04)}
+                audioTag={def.key === 'paletteShift' ? 'TREBLE' : undefined}
+                audioAuto={
+                  def.key === 'paletteShift'
+                    ? audioOverrides[trackKey(engineId, def.key)] !== false
+                    : undefined
+                }
+                onAudioAutoChange={
+                  def.key === 'paletteShift' ? (auto) => onAudioAutoChange(def.key, auto) : undefined
+                }
                 onReset={() => onResetParam(def)}
               />
             )

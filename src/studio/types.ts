@@ -127,6 +127,8 @@ export type AudioLevels = {
   bass: number
   mid: number
   treble: number
+  /** Silence gate 0..1: fast attack, slow release. 0 = no sound (screen blacks out). */
+  gate: number
   active: boolean
 }
 
@@ -147,6 +149,12 @@ export type StudioSnapshot = {
   post: PostParams
   timeline: TimelineState
   audio: AudioSettings
+  /**
+   * Per-parameter audio auto-adjust overrides, keyed `${engineId}.${paramKey}`.
+   * Only `false` entries (auto-adjust overridden by the user) are stored;
+   * a missing key means the parameter follows the music.
+   */
+  audioOverrides: Record<string, boolean>
 }
 
 export type CaptureSize = {

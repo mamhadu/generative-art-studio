@@ -8,7 +8,9 @@ export class AudioEngine {
   private playbackGain: GainNode | null = null
   private freq = new Uint8Array(0)
   private wave = new Uint8Array(0)
-  private smooth: AudioLevels = { level: 0, bass: 0, mid: 0, treble: 0, active: false }
+  private smooth: AudioLevels = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
+  /** Slow-release envelope of the RMS level, mapped to the silence gate. */
+  private gateEnv = 0
 
   private ensureContext(): AudioContext {
     if (!this.context) {
@@ -61,7 +63,8 @@ export class AudioEngine {
     this.fileSource = source
     this.playbackGain = gain
     this.analyser = analyser
-    this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, active: true }
+    this.gateEnv = 0
+    this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: true }
   }
 
   setVolume(volume: number): void {
@@ -79,7 +82,8 @@ export class AudioEngine {
     this.fileSource = null
     this.analyser?.disconnect()
     this.analyser = null
-    this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, active: false }
+    this.gateEnv = 0
+    this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
   }
 
   dispose(): void {
@@ -92,7 +96,8 @@ export class AudioEngine {
 
   read(settings: AudioSettings): AudioLevels {
     if (!this.analyser || !settings.enabled) {
-      this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, active: false }
+      this.gateEnv = 0
+      this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
       return this.smooth
     }
     const analyser = this.analyser
@@ -127,11 +132,18 @@ export class AudioEngine {
       active: true,
     }
     const k = 0.28
+    // Silence gate envelope: attacks with the music (so hits appear instantly)
+    // but releases slowly, so quiet passages and gaps between beats stay lit
+    // while true silence (level ~0) fades the screen to black over ~1s.
+    this.gateEnv += (target.level - this.gateEnv) * (target.level > this.gateEnv ? 0.45 : 0.035)
+    const g = Math.min(1, Math.max(0, (this.gateEnv - 0.04) / 0.18))
+    const gate = g * g * (3 - 2 * g)
     this.smooth = {
       level: this.smooth.level + (target.level - this.smooth.level) * k,
       bass: this.smooth.bass + (target.bass - this.smooth.bass) * k,
       mid: this.smooth.mid + (target.mid - this.smooth.mid) * k,
       treble: this.smooth.treble + (target.treble - this.smooth.treble) * k,
+      gate,
       active: true,
     }
     return this.smooth

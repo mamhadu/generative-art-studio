@@ -68,6 +68,7 @@ export function resolveParams(
   t: number,
   audio: AudioSettings | null,
   levels: AudioLevels | null,
+  audioOverrides?: Record<string, boolean>,
 ): ParamMap {
   const out: ParamMap = { ...base }
   const meta = ENGINE_MAP[engineId]
@@ -85,6 +86,9 @@ export function resolveParams(
     }
     for (const def of meta.params) {
       if (!def.audio) continue
+      // Per-parameter override: unchecking Auto in the controls panel pins
+      // this parameter to its manual/timeline value while the rest follow the music.
+      if (audioOverrides?.[trackKey(engineId, def.key)] === false) continue
       const amount =
         def.audio === 'level'
           ? audio.mapSpeed
@@ -105,7 +109,7 @@ export function resolveParams(
       const scaled = baseValue + (def.max - baseValue) * drive
       out[def.key] = clamp(scaled, def.min, def.max)
     }
-    if ('paletteShift' in out) {
+    if ('paletteShift' in out && audioOverrides?.[trackKey(engineId, 'paletteShift')] !== false) {
       out.paletteShift = (((out.paletteShift + levels.treble * audio.mapShift * 0.35) % 1) + 1) % 1
     }
   }

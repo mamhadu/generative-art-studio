@@ -128,6 +128,14 @@ Treble→colour — set how strongly each band drives its parameters:
 
 Treble additionally cycles the shared palette shift on every engine.
 
+While audio modulation is on the studio behaves like a live visualizer: a slow-release
+silence gate fades the picture to black when the music stops and brings it back with the
+next sound, so the screen only shows graphics while music is actually playing. Any
+auto-driven parameter can be pinned manually with its **Auto** checkbox in the Controls
+panel — uncheck it and that parameter keeps your value while everything else keeps
+following the music. Turning "Use audio modulation" off (or stopping the audio input)
+restores the ungated picture.
+
 ## Architecture
 
 ```

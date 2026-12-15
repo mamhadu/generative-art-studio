@@ -241,8 +241,21 @@ export default function App() {
     let uiLast = 0
     const pointer = pointerRef.current
 
-    const drawPresent = (ctx: CanvasRenderingContext2D, engine: EngineInstance, w: number, h: number) => {
+    const drawPresent = (ctx: CanvasRenderingContext2D, engine: EngineInstance, w: number, h: number, gate = 1) => {
       compositor.draw(ctx, engine.canvas, w, h, studioRef.current.post, engine.pixelated)
+      // Visualizer silence gate: while audio drives the show, fade the picture
+      // to black as the music stops (gate 0 = digital silence) and bring it
+      // back with the next sound. Applied last so post FX layers can't leak
+      // graphics through a blackout.
+      if (gate < 0.999) {
+        ctx.save()
+        ctx.globalCompositeOperation = 'source-over'
+        ctx.globalAlpha = 1
+        ctx.filter = 'none'
+        ctx.fillStyle = `rgba(0,0,0,${Math.min(1, Math.max(0, 1 - gate))})`
+        ctx.fillRect(0, 0, w, h)
+        ctx.restore()
+      }
     }
 
     const frame = (now: number) => {
@@ -302,7 +315,9 @@ export default function App() {
         playheadRef.current,
         current.audio,
         levels,
+        current.audioOverrides,
       )
+      const gate = current.audio.enabled && levels.active ? levels.gate : 1
       pointer.dx = pointer.x - pointer.px
       pointer.dy = pointer.y - pointer.py
       const clock = {
@@ -318,15 +333,26 @@ export default function App() {
           const message = error instanceof Error ? error.message : String(error)
           setEngineError(message)
         }
-        drawPresent(ctx, engine, w, h)
+        drawPresent(ctx, engine, w, h, gate)
         return
       }
-      drawPresent(ctx, engine, w, h)
+      drawPresent(ctx, engine, w, h, gate)
 
       if (recordingRef.current && recordCanvasRef.current) {
         const record = recordCanvasRef.current
         const rctx = record.getContext('2d', { alpha: false })
-        if (rctx) compositor.draw(rctx, engine.canvas, record.width, record.height, current.post, engine.pixelated)
+        if (rctx) {
+          compositor.draw(rctx, engine.canvas, record.width, record.height, current.post, engine.pixelated)
+          if (gate < 0.999) {
+            rctx.save()
+            rctx.globalCompositeOperation = 'source-over'
+            rctx.globalAlpha = 1
+            rctx.filter = 'none'
+            rctx.fillStyle = `rgba(0,0,0,${Math.min(1, Math.max(0, 1 - gate))})`
+            rctx.fillRect(0, 0, record.width, record.height)
+            rctx.restore()
+          }
+        }
       }
 
       pointer.px = pointer.x
@@ -405,6 +431,18 @@ export default function App() {
   // ---------------------------------------------------------------- studio mutation helpers
   const updateParams = (key: string, value: number) => {
     setStudio((state) => ({ ...state, params: { ...state.params, [key]: value } }))
+  }
+
+  // Per-parameter Auto checkbox: checked (default) the parameter follows the
+  // music; unchecked it is pinned to its manual/timeline value (override).
+  const setAudioAuto = (key: string, auto: boolean) => {
+    setStudio((state) => {
+      const audioOverrides = { ...state.audioOverrides }
+      const track = `${state.engineId}.${key}`
+      if (auto) delete audioOverrides[track]
+      else audioOverrides[track] = false
+      return { ...state, audioOverrides }
+    })
   }
 
   const updateTimeline = (timeline: TimelineState) => {
@@ -1207,11 +1245,13 @@ export default function App() {
                 timeline={studio.timeline}
                 playhead={playhead}
                 paletteId={studio.paletteId}
+                audioOverrides={studio.audioOverrides}
                 onChange={updateParams}
                 onKeyframe={addKey}
                 onResetParam={resetParam}
                 onPalette={changePalette}
                 onResetAll={resetAllParams}
+                onAudioAutoChange={setAudioAuto}
               />
             )}
             {tab === 'fx' && (

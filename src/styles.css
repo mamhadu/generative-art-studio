@@ -654,6 +654,29 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   background: rgba(106, 168, 255, 0.1);
   border: 1px solid rgba(106, 168, 255, 0.2);
 }
+.audio-auto {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--mono);
+  font-size: 7.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-2);
+  cursor: pointer;
+  user-select: none;
+}
+.audio-auto input {
+  width: 11px;
+  height: 11px;
+  margin: 0;
+  accent-color: var(--accent-2);
+  cursor: pointer;
+}
+.audio-auto:not(:has(input:checked)) {
+  color: var(--text-4);
+  text-decoration: line-through;
+}
 .control-value { display: flex; align-items: center; gap: 5px; }
 .control-value output { font-family: var(--mono); font-size: 10px; color: var(--text); }
 .kf-btn {

@@ -61,6 +61,8 @@ export function RangeControl({
   trackActive = false,
   keyedAtPlayhead = false,
   audioTag,
+  audioAuto,
+  onAudioAutoChange,
   onReset,
 }: {
   label: string
@@ -74,6 +76,9 @@ export function RangeControl({
   trackActive?: boolean
   keyedAtPlayhead?: boolean
   audioTag?: string
+  /** When provided, renders the per-parameter Auto checkbox (checked = follows the music). */
+  audioAuto?: boolean
+  onAudioAutoChange?: (auto: boolean) => void
   onReset?: () => void
 }) {
   const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100))
@@ -85,6 +90,19 @@ export function RangeControl({
           {audioTag && <span className="audio-tag">{audioTag}</span>}
         </label>
         <div className="control-value">
+          {onAudioAutoChange && (
+            <label
+              className="audio-auto"
+              title={audioAuto ? 'Auto-adjusting to the music — uncheck to override manually' : 'Manual override — check to resume auto-adjust with the music'}
+            >
+              <input
+                type="checkbox"
+                checked={audioAuto ?? true}
+                onChange={(e) => onAudioAutoChange(e.target.checked)}
+              />
+              <span>Auto</span>
+            </label>
+          )}
           <output>{formatValue(value, step, unit)}</output>
           {onKeyframe && (
             <button

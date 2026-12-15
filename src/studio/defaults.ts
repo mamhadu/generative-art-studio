@@ -49,7 +49,7 @@ export const DEFAULT_TIMELINE: TimelineState = {
   tracks: {},
 }
 
-export const EMPTY_LEVELS: AudioLevels = { level: 0, bass: 0, mid: 0, treble: 0, active: false }
+export const EMPTY_LEVELS: AudioLevels = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
 
 let keySeq = 0
 export function newKeyId(): string {
@@ -88,6 +88,7 @@ export function createInitialState(): StudioSnapshot {
     post: { ...DEFAULT_POST },
     timeline: { ...DEFAULT_TIMELINE, tracks: {} },
     audio: { ...DEFAULT_AUDIO },
+    audioOverrides: {},
   }
 }
 
@@ -258,7 +259,18 @@ export function sanitizeSnapshot(raw: unknown): StudioSnapshot | null {
       if (typeof val === 'number' && Number.isFinite(val)) audio[key] = clamp(val, 0, 2)
     }
   }
-  return { version: 2, engineId, seed, params, paletteId, post, timeline, audio }
+  const audioOverrides: Record<string, boolean> = {}
+  if (r.audioOverrides && typeof r.audioOverrides === 'object') {
+    for (const [key, value] of Object.entries(r.audioOverrides as Record<string, unknown>)) {
+      if (value !== false || !key.includes('.')) continue
+      const [eid, param] = [key.slice(0, key.indexOf('.')), key.slice(key.indexOf('.') + 1)]
+      if (!ENGINES.some((e) => e.id === eid)) continue
+      const def = ENGINE_MAP[eid as EngineId].params.find((d) => d.key === param)
+      // Palette shift is driven by treble globally even though it has no band tag.
+      if (def && (def.audio || param === 'paletteShift')) audioOverrides[key] = false
+    }
+  }
+  return { version: 2, engineId, seed, params, paletteId, post, timeline, audio, audioOverrides }
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
