@@ -38,6 +38,10 @@ class CellsEngine implements EngineInstance {
   private lutKey = ''
   private lut: [number, number, number][] = []
   private paramsRef: ParamMap
+  /** Increments each time a stagnant/extinct grid is reseeded. */
+  private epoch = 0
+  /** Consecutive ticks with only a tiny fraction of cells changing. */
+  private lowTicks = 0
 
   constructor(seed: number, params: ParamMap) {
     this.seed = seed
@@ -60,6 +64,8 @@ class CellsEngine implements EngineInstance {
     this.seed = seed
     this.paramsRef = params
     this.acc = 0
+    this.epoch = 0
+    this.lastRule = -1
     this.populate(params)
     this.dirty = true
   }
@@ -88,8 +94,10 @@ class CellsEngine implements EngineInstance {
     this.dirty = true
   }
 
-  private populate(params: ParamMap): void {
-    const random = mulberry32(this.seed * 1301 + 7)
+  private populate(params: ParamMap, reseed = false): void {
+    if (reseed) this.epoch += 1
+    this.lowTicks = 0
+    const random = mulberry32(this.seed * 1301 + 7 + this.epoch * 9173)
     const rule = Math.round(params.rule ?? 0)
     const states = Math.max(3, Math.round(params.states ?? 12))
     for (let i = 0; i < this.state.length; i += 1) {
@@ -137,6 +145,8 @@ class CellsEngine implements EngineInstance {
     const decay = Math.min(0.99, Math.max(0, params.decay ?? 0.35))
     const n = [0, 0, 0, 0, 0, 0, 0, 0]
     const count = moore ? 8 : 4
+    let changes = 0
+    let nonzero = 0
 
     for (let y = 0; y < gh; y += 1) {
       for (let x = 0; x < gw; x += 1) {
@@ -170,19 +180,36 @@ class CellsEngine implements EngineInstance {
           }
           this.age[i] = 0
         } else {
+          // Seeds: dead cell with exactly two neighbours is born; every live
+          // cell dies each generation.
           const alive = s === 1
           let live = 0
           for (let k = 0; k < count; k += 1) if (n[k] === 1) live += 1
           const born = !alive && live === 2
-          this.next[i] = born || alive ? 1 : 0
-          if (born || alive) this.age[i] = Math.min(1, this.age[i] + 0.12)
+          this.next[i] = born ? 1 : 0
+          if (born) this.age[i] = Math.min(1, this.age[i] + 0.12)
           else this.age[i] *= 1 - decay
         }
+        if (this.next[i] !== s) changes += 1
+        if (this.next[i] !== 0) nonzero += 1
       }
     }
     const tmp = this.state
     this.state = this.next
     this.next = tmp
+    // A finite-grid life-like rule can die out, freeze into a still life, or
+    // collapse into a tiny period-2 oscillator. Reseed when the grid goes
+    // static/extinct or stays mostly dormant, so the simulation stays rich and
+    // endless instead of visually going dead.
+    const cells = gw * gh
+    if (changes === 0 || nonzero === 0) {
+      this.populate(params, true)
+    } else if (changes < cells * 0.06 || nonzero < cells * 0.06) {
+      this.lowTicks += 1
+      if (this.lowTicks >= 24) this.populate(params, true)
+    } else {
+      this.lowTicks = 0
+    }
     this.dirty = true
   }
 
@@ -257,6 +284,7 @@ class CellsEngine implements EngineInstance {
     if (rule !== this.lastRule) {
       this.lastRule = rule
       this.lutKey = ''
+      this.populate(params)
     }
     const paletteKey = `${clock.paletteId}|${params.saturation}|${params.paletteShift}`
     if (paletteKey !== this.lutKey.split('|').slice(0, 3).join('|')) this.dirty = true

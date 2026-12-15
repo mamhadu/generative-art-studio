@@ -77,8 +77,8 @@ export function createInitialState(): StudioSnapshot {
     engineId,
     seed: 4231,
     params: mergeParams(engineId, {
-      feed: 0.0545,
-      kill: 0.062,
+      feed: 0.024,
+      kill: 0.049,
       steps: 10,
       resolution: 3,
       brush: 34,
@@ -123,19 +123,22 @@ export function randomizeEngine(
   // Keep chemistry inside the known living regime. A purely random pair
   // frequently lands in a dead zone where the B chemical decays to zero.
   if (engineId === 'reaction') {
+    // Regimes verified to keep evolving indefinitely (no static saturation or
+    // extinction) on a finite grid. The old coral/worms/maze pairs settled into
+    // frozen labyrinths after ~10–20s.
     const regimes: [number, number][] = [
-      [0.0545, 0.062],
+      [0.024, 0.049],
       [0.026, 0.051],
-      [0.054, 0.063],
-      [0.029, 0.057],
-      [0.037, 0.06],
+      [0.022, 0.055],
+      [0.03, 0.053],
+      [0.02, 0.053],
       [0.018, 0.051],
-      [0.042, 0.059],
-      [0.05, 0.06],
+      [0.014, 0.049],
+      [0.016, 0.049],
     ]
     const pair = regimes[Math.floor(Math.random() * regimes.length)]
-    next.feed = quantize(pair[0] + (Math.random() - 0.5) * 0.002, 0.0001)
-    next.kill = quantize(pair[1] + (Math.random() - 0.5) * 0.0015, 0.0001)
+    next.feed = quantize(pair[0] + (Math.random() - 0.5) * 0.001, 0.0001)
+    next.kill = quantize(pair[1] + (Math.random() - 0.5) * 0.0006, 0.0001)
     next.steps = Math.round(8 + Math.random() * 5)
     next.resolution = 3
   }

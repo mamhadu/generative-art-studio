@@ -294,9 +294,10 @@ class ParticleEngine implements EngineInstance {
       const oldY = this.y[i]
       this.age[i] += dt
       if (this.age[i] > this.life[i] || oldX < -20 || oldX > this.width + 20 || oldY < -20 || oldY > this.height + 20) {
+        // Respawn inside the canvas for a fresh life. (Overwriting x/y with the
+        // old position here used to strand escaped particles off-screen forever,
+        // slowly emptying the canvas.)
         this.spawn(i, random, false)
-        this.x[i] = oldX
-        this.y[i] = oldY
         continue
       }
       this.sampleField(oldX / this.width, oldY / this.height, flow)

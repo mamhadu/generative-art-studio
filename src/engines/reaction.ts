@@ -53,6 +53,7 @@ uniform vec2 u_center;
 uniform float u_radius;
 uniform float u_aspect;
 uniform float u_amount;
+uniform float u_erase;
 
 void main() {
   vec2 st = texture(u_state, vUv).rg;
@@ -61,8 +62,15 @@ void main() {
   float dist = length(d) / max(0.0001, u_radius);
   float m = 1.0 - smoothstep(0.15, 1.0, dist);
   m *= 0.72 + 0.28 * gasHash(vUv * 891.7);
-  st.x = mix(st.x, 0.22, m * u_amount);
-  st.y = max(st.y, m * u_amount);
+  float e = m * u_amount;
+  if (u_erase > 0.5) {
+    // Clear back to fresh substrate so frontiers regrow into the hole.
+    st.x = mix(st.x, 1.0, e);
+    st.y = mix(st.y, 0.0, e);
+  } else {
+    st.x = mix(st.x, 0.22, e);
+    st.y = max(st.y, e);
+  }
   fragColor = vec4(st.x, st.y, 0.0, 1.0);
 }
 `
@@ -118,6 +126,9 @@ class ReactionEngine extends ShaderEngine {
   private seed: number
   private needsInit = true
   private lastGrid = -1
+  /** Time of the next ambient seed splat, keeping the field growing forever. */
+  private nextAutoSplat = 0.8
+  private autoSplatIndex = 0
 
   constructor(seed: number, params: ParamMap) {
     super()
@@ -139,6 +150,8 @@ class ReactionEngine extends ShaderEngine {
   protected onReset(nextSeed: number): void {
     this.seed = nextSeed
     this.needsInit = true
+    this.nextAutoSplat = 0.8
+    this.autoSplatIndex = 0
   }
 
   private ensureSim(params: ParamMap): void {
@@ -186,7 +199,7 @@ class ReactionEngine extends ShaderEngine {
     }
   }
 
-  private splat(cx: number, cy: number, radius: number, amount: number): void {
+  private splat(cx: number, cy: number, radius: number, amount: number, erase = false): void {
     if (!this.state) return
     const gl = this.gl
     const { read, write } = this.state
@@ -198,6 +211,7 @@ class ReactionEngine extends ShaderEngine {
       u_radius: Math.max(0.002, radius),
       u_amount: amount,
       u_aspect: this.simW / Math.max(1, this.simH),
+      u_erase: erase ? 1 : 0,
     })
     gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, read.texture)
@@ -269,6 +283,25 @@ class ReactionEngine extends ShaderEngine {
       if (clock.dt === 0) {
         // Draw a second dab so a single click registers visibly.
         this.splat(uv.x + 0.004, uv.y + 0.003, radius * 0.8, 0.8)
+      }
+    }
+
+    // Gray–Scott fronts eventually fill and saturate a finite grid, leaving a
+    // static texture. Keep the field alive forever with periodic deterministic
+    // seed splats that ignite fresh growth where the pattern has settled.
+    if (clock.dt > 0 && this.time >= this.nextAutoSplat) {
+      const random = this.mulberry32(this.seed * 1337 + this.autoSplatIndex * 7919 + 11)
+      this.autoSplatIndex += 1
+      this.nextAutoSplat = this.time + 1.1 + random() * 0.7
+      // Alternate clearing a soft patch with seeding fresh growth, so the
+      // pattern keeps contracting and advancing instead of freezing.
+      const erase = this.autoSplatIndex % 2 === 0
+      const cx = 0.08 + random() * 0.84
+      const cy = 0.08 + random() * 0.84
+      if (erase) {
+        this.splat(cx, cy, 0.06 + random() * 0.06, 1, true)
+      } else {
+        this.splat(cx, cy, 0.028 + random() * 0.045, 0.8 + random() * 0.2)
       }
     }
 

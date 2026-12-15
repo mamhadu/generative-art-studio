@@ -32,8 +32,8 @@ export const ENGINES: EngineMeta[] = [
     loopSafe: false,
     nativeExport: false,
     params: [
-      p('feed', 'Feed rate', 0.005, 0.09, 0.0001, 0.0545, 'Chemistry'),
-      p('kill', 'Kill rate', 0.03, 0.08, 0.0001, 0.0620, 'Chemistry'),
+      p('feed', 'Feed rate', 0.005, 0.09, 0.0001, 0.024, 'Chemistry'),
+      p('kill', 'Kill rate', 0.03, 0.08, 0.0001, 0.049, 'Chemistry'),
       p('diffA', 'Diffusion A', 0.4, 1.4, 0.01, 1, 'Chemistry'),
       p('diffB', 'Diffusion B', 0.15, 0.8, 0.01, 0.5, 'Chemistry'),
       p('steps', 'Solver steps / frame', 1, 24, 1, 8, 'Simulation', { audio: 'bass' }),
@@ -240,7 +240,7 @@ export const PRESETS: Preset[] = [
     engineId: 'reaction',
     paletteId: 'reef',
     seed: 4231,
-    params: { feed: 0.0545, kill: 0.062, steps: 10, resolution: 3, brush: 34, speed: 0.9 },
+    params: { feed: 0.024, kill: 0.049, steps: 10, resolution: 3, brush: 34, speed: 0.9 },
   },
   {
     id: 'rd-mitosis',
@@ -256,7 +256,7 @@ export const PRESETS: Preset[] = [
     engineId: 'reaction',
     paletteId: 'ultraviolet',
     seed: 1771,
-    params: { feed: 0.054, kill: 0.063, steps: 8, resolution: 3, brush: 22, speed: 1 },
+    params: { feed: 0.022, kill: 0.055, steps: 8, resolution: 3, brush: 22, speed: 1 },
   },
   {
     id: 'rd-maze',
@@ -264,7 +264,7 @@ export const PRESETS: Preset[] = [
     engineId: 'reaction',
     paletteId: 'ocean',
     seed: 3307,
-    params: { feed: 0.029, kill: 0.057, steps: 10, resolution: 3, brush: 30, speed: 0.75 },
+    params: { feed: 0.03, kill: 0.053, steps: 10, resolution: 3, brush: 30, speed: 0.75 },
   },
   {
     id: 'rd-fingerprint',
@@ -272,7 +272,7 @@ export const PRESETS: Preset[] = [
     engineId: 'reaction',
     paletteId: 'ember',
     seed: 7019,
-    params: { feed: 0.037, kill: 0.06, steps: 8, resolution: 3, brush: 24, speed: 0.9 },
+    params: { feed: 0.02, kill: 0.053, steps: 8, resolution: 3, brush: 24, speed: 0.9 },
   },
   {
     id: 'rd-bubbles',
