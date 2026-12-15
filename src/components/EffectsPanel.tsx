@@ -146,8 +146,9 @@ export function EffectsPanel({
           onChange={(v) => onAudioChange('mapShift', v)}
         />
         <div className="hint-text">
-          Parameters tagged with an audio band in the controls panel respond automatically. <Sparkles size={11} /> Try
-          bass-driven particle strength or treble-driven palettes.
+          Every engine reacts: parameters tagged LEVEL / BASS / MID / TREBLE in the controls panel are driven by
+          that band. <Sparkles size={11} /> Kick drums drive solver steps, fluid emitters and fractal zoom; melodies
+          reshape fields; highs cycle palettes.
         </div>
       </Section>
       <div className="audio-disclaimer">

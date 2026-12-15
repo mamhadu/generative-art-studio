@@ -94,11 +94,19 @@ export function resolveParams(
               ? audio.mapScale
               : audio.mapShift
       const energy = bands[def.audio]
-      const scaled = (out[def.key] ?? def.default) * (1 + energy * amount * 1.25)
+      const baseValue = out[def.key] ?? def.default
+      // Range-aware upward drive: move from the base value toward the
+      // parameter maximum in proportion to band energy. Unlike a plain
+      // multiplier this also works for zero-based params (e.g. warp at 0)
+      // and negative ones (Julia constants), and it saturates at the max
+      // instead of overshooting when gain is cranked. Silence (energy 0)
+      // leaves the base value untouched.
+      const drive = energy * amount * 0.85
+      const scaled = baseValue + (def.max - baseValue) * drive
       out[def.key] = clamp(scaled, def.min, def.max)
     }
     if ('paletteShift' in out) {
-      out.paletteShift = (((out.paletteShift + levels.treble * audio.mapShift * 0.16) % 1) + 1) % 1
+      out.paletteShift = (((out.paletteShift + levels.treble * audio.mapShift * 0.35) % 1) + 1) % 1
     }
   }
   return out

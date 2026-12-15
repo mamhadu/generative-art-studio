@@ -112,6 +112,22 @@ Load a local audio file or enable the mic in the FX tab. Levels are analysed loc
 with the Web Audio API and smoothed into level/bass/mid/treble bands. Audio is never
 recorded or uploaded.
 
+Every engine responds. Parameters tagged with a band in the Controls panel are driven
+toward their maximum in proportion to that band's energy (silence leaves the base value
+untouched), and the four mapping sliders — Level→speed, Bass→strength, Mid→scale,
+Treble→colour — set how strongly each band drives its parameters:
+
+- **Reaction–Diffusion** — bass pulses the solver steps; level drives speed
+- **Particle Flow Fields** — bass drives field strength, mids reshape the field scale,
+  highs add swirl
+- **Fluid Simulation** — bass spawns more ambient emitters and stronger splats, highs
+  raise vorticity and ink exposure
+- **Fractals** — bass pulses the zoom, mids morph the orbit warp, highs cycle colours
+- **Noise & Waves** — bass drives the warp, mids drive frequency, level drives contrast
+- **Cellular Automata** — level drives the evolution rate, highs quicken trail decay
+
+Treble additionally cycles the shared palette shift on every engine.
+
 ## Architecture
 
 ```
