@@ -1,0 +1,60 @@
+name: Check deploy-pages upstream fix
+
+# actions/deploy-pages v5.0.1 bundles @actions/artifact, which still requires
+# Node's deprecated built-in punycode module (DEP0040 warning on every deploy).
+# Our deploy workflow works around it with NODE_OPTIONS=--no-deprecation.
+# This weekly check watches for a newer upstream release and opens an issue
+# here when one appears, so the workaround gets tested and removed instead of
+# being forgotten. Upstream tracking:
+#   https://github.com/actions/deploy-pages/issues/413
+#   https://github.com/actions/deploy-pages/issues/434
+
+on:
+  schedule:
+    - cron: "0 9 * * 1" # Mondays 09:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check latest actions/deploy-pages release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Last release known to bundle the punycode DEP0040 warning.
+          AFFECTED_VERSION: "v5.0.1"
+        run: |
+          latest="$(gh api repos/actions/deploy-pages/releases/latest --jq .tag_name)"
+          echo "Latest actions/deploy-pages release: ${latest}"
+          if [ "${latest}" = "${AFFECTED_VERSION}" ]; then
+            echo "Still on the affected release (${AFFECTED_VERSION}); nothing to do."
+            exit 0
+          fi
+
+          title="Upstream deploy-pages ${latest} released — test removing the NODE_OPTIONS workaround"
+          existing="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --json title \
+            --jq "[.[] | select(.title | contains(\"deploy-pages ${latest} released\"))] | length")"
+          if [ "${existing}" != "0" ]; then
+            echo "An open issue for ${latest} already exists; skipping."
+            exit 0
+          fi
+
+          cat > /tmp/issue-body.md <<EOF
+          A newer \`actions/deploy-pages\` release (\`${latest}\`) is out. The currently
+          pinned v5 line (\`${AFFECTED_VERSION}\`) bundles \`@actions/artifact\`, which
+          still requires Node's deprecated built-in \`punycode\` module (DEP0040 warning
+          on every deploy; upstream actions/deploy-pages#413 and #434).
+
+          To check whether upstream has fixed it:
+
+          1. Read the [${latest} release notes](https://github.com/actions/deploy-pages/releases/tag/${latest}) — confirm the punycode/@actions/artifact upgrade is included. A version bump alone does not guarantee the fix.
+          2. If it looks included, remove the \`NODE_OPTIONS=--no-deprecation\` env (and its comment) from the deploy step in \`.github/workflows/deploy.yml\`, push, and check the deploy job log for \`DEP0040\`.
+          3. If the warning is gone, close this issue. If it is still there, keep the workaround, close this issue, and the weekly check will flag the next release.
+          EOF
+
+          gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file /tmp/issue-body.md
+          echo "Opened issue for ${latest}."

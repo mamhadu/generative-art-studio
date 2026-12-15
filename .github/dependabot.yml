@@ -1,0 +1,14 @@
+version: 2
+updates:
+  # Keep the GitHub Actions used by the Pages workflow current. Dependabot
+  # opens a PR (and GitHub notifies you) whenever a newer action release
+  # exists, instead of updates arriving silently via floating major tags.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
