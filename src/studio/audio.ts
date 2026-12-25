@@ -1,16 +1,46 @@
 import type { AudioLevels, AudioSettings } from './types'
+import { BeatTracker } from './beat'
+
+function zeroLevels(active: boolean): AudioLevels {
+  return {
+    level: 0,
+    bass: 0,
+    mid: 0,
+    treble: 0,
+    gate: 0,
+    active,
+    bpm: 0,
+    beatPhase: 0,
+    beatPulse: 0,
+    beatCount: 0,
+    barCount: 0,
+    tempoLocked: false,
+  }
+}
+
+function clockSeconds(): number {
+  return (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000
+}
 
 export class AudioEngine {
   private context: AudioContext | null = null
   private analyser: AnalyserNode | null = null
   private micStream: MediaStream | null = null
+  private displayStream: MediaStream | null = null
+  private mediaSource: MediaStreamAudioSourceNode | null = null
   private fileSource: AudioBufferSourceNode | null = null
   private playbackGain: GainNode | null = null
+  private recordDelay: DelayNode | null = null
+  private recordDest: MediaStreamAudioDestinationNode | null = null
+  private hasSource = false
+  private session = 0
   private freq = new Uint8Array(0)
   private wave = new Uint8Array(0)
-  private smooth: AudioLevels = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
+  private prevFreq = new Uint8Array(0)
+  private smooth: AudioLevels = zeroLevels(false)
   /** Slow-release envelope of the RMS level, mapped to the silence gate. */
   private gateEnv = 0
+  private beat = new BeatTracker()
 
   private ensureContext(): AudioContext {
     if (!this.context) {
@@ -29,27 +59,88 @@ export class AudioEngine {
     analyser.maxDecibels = -18
     this.freq = new Uint8Array(analyser.frequencyBinCount)
     this.wave = new Uint8Array(analyser.fftSize)
+    this.prevFreq = new Uint8Array(0)
     return analyser
+  }
+
+  private resetMeters(active: boolean): void {
+    this.gateEnv = 0
+    this.smooth = zeroLevels(active)
+    this.prevFreq = new Uint8Array(0)
+    this.beat.reset()
   }
 
   async startMic(): Promise<void> {
     this.stop()
+    const token = this.session
     const context = this.ensureContext()
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     })
+    if (token !== this.session) {
+      stream.getTracks().forEach((track) => track.stop())
+      return
+    }
     this.micStream = stream
     const source = context.createMediaStreamSource(stream)
     const analyser = this.buildAnalyser(context)
     source.connect(analyser)
+    this.mediaSource = source
     this.analyser = analyser
+    this.hasSource = true
+    this.resetMeters(true)
+  }
+
+  /**
+   * Capture system/tab audio via getDisplayMedia (Chrome/Chromium desktop).
+   * The returned stream is kept alive; only its audio track is analysed and
+   * it is never routed to the speakers.
+   */
+  async startSystemAudio(): Promise<void> {
+    const mediaDevices = navigator.mediaDevices
+    if (!mediaDevices || typeof mediaDevices.getDisplayMedia !== 'function') {
+      throw new Error(
+        'System audio capture is not supported in this browser. Use Chrome or Edge on desktop, or choose an audio file or microphone.',
+      )
+    }
+    this.stop()
+    const token = this.session
+    const context = this.ensureContext()
+    let stream: MediaStream
+    try {
+      stream = await mediaDevices.getDisplayMedia({ video: true, audio: true })
+    } catch (error) {
+      // Preserve the browser's cancellation / permission error for the caller.
+      throw error
+    }
+    if (token !== this.session) {
+      stream.getTracks().forEach((track) => track.stop())
+      return
+    }
+    const audioTracks = stream.getAudioTracks()
+    if (audioTracks.length === 0) {
+      stream.getTracks().forEach((track) => track.stop())
+      throw new Error('No audio was shared. Choose a tab/screen and enable "Share audio".')
+    }
+    this.displayStream = stream
+    const audioStream = new MediaStream(audioTracks)
+    const source = context.createMediaStreamSource(audioStream)
+    const analyser = this.buildAnalyser(context)
+    source.connect(analyser)
+    this.mediaSource = source
+    this.analyser = analyser
+    this.hasSource = true
+    this.resetMeters(true)
   }
 
   async startFile(file: File, volume = 0.8): Promise<void> {
     this.stop()
+    const token = this.session
     const context = this.ensureContext()
     const data = await file.arrayBuffer()
+    if (token !== this.session) return
     const buffer = await context.decodeAudioData(data)
+    if (token !== this.session) return
     const analyser = this.buildAnalyser(context)
     const source = context.createBufferSource()
     source.buffer = buffer
@@ -63,27 +154,94 @@ export class AudioEngine {
     this.fileSource = source
     this.playbackGain = gain
     this.analyser = analyser
-    this.gateEnv = 0
-    this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: true }
+    this.hasSource = true
+    this.resetMeters(true)
   }
 
   setVolume(volume: number): void {
     if (this.playbackGain) this.playbackGain.gain.value = Math.min(1, Math.max(0, volume))
   }
 
+  /**
+   * Audio-only stream for recording, tapped from the active analyser with an
+   * optional delay (ms, clamped to 0..2000) for A/V sync. Returns null when
+   * no source is active. Works regardless of audio modulation being enabled.
+   */
+  getRecordingStream(delayMs = 0): MediaStream | null {
+    if (!this.analyser || !this.context || !this.hasSource) return null
+    const delaySec = Math.min(2, Math.max(0, Number.isFinite(delayMs) ? delayMs : 0) / 1000)
+    try {
+      if (!this.recordDelay || !this.recordDest) {
+        const delay = this.context.createDelay(2.05)
+        delay.delayTime.value = delaySec
+        const dest = this.context.createMediaStreamDestination()
+        this.analyser.connect(delay)
+        delay.connect(dest)
+        this.recordDelay = delay
+        this.recordDest = dest
+      } else {
+        this.recordDelay.delayTime.value = delaySec
+      }
+      return this.recordDest.stream
+    } catch {
+      return null
+    }
+  }
+
+  private stopRecordTap(): void {
+    const delay = this.recordDelay
+    const dest = this.recordDest
+    this.recordDelay = null
+    this.recordDest = null
+    if (this.analyser && delay) {
+      try {
+        this.analyser.disconnect(delay)
+      } catch {
+        /* already disconnected */
+      }
+    }
+    try {
+      delay?.disconnect()
+    } catch {
+      /* already disconnected */
+    }
+    dest?.stream.getTracks().forEach((track) => {
+      try {
+        track.stop()
+      } catch {
+        /* already stopped */
+      }
+    })
+  }
+
   stop(): void {
+    this.session += 1
+    this.stopRecordTap()
     this.micStream?.getTracks().forEach((track) => track.stop())
     this.micStream = null
+    this.displayStream?.getTracks().forEach((track) => track.stop())
+    this.displayStream = null
     try {
       this.fileSource?.stop()
     } catch {
       /* already stopped */
     }
     this.fileSource = null
-    this.analyser?.disconnect()
+    this.playbackGain = null
+    try {
+      this.mediaSource?.disconnect()
+    } catch {
+      /* already disconnected */
+    }
+    this.mediaSource = null
+    try {
+      this.analyser?.disconnect()
+    } catch {
+      /* already disconnected */
+    }
     this.analyser = null
-    this.gateEnv = 0
-    this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
+    this.hasSource = false
+    this.resetMeters(false)
   }
 
   dispose(): void {
@@ -97,7 +255,9 @@ export class AudioEngine {
   read(settings: AudioSettings): AudioLevels {
     if (!this.analyser || !settings.enabled) {
       this.gateEnv = 0
-      this.smooth = { level: 0, bass: 0, mid: 0, treble: 0, gate: 0, active: false }
+      this.prevFreq = new Uint8Array(0)
+      this.beat.reset()
+      this.smooth = zeroLevels(false)
       return this.smooth
     }
     const analyser = this.analyser
@@ -116,6 +276,22 @@ export class AudioEngine {
     const bass = avg(0, bassEnd)
     const mid = avg(bassEnd, midEnd)
     const treble = avg(midEnd, trebleEnd)
+
+    // Positive spectral flux against the previous frame feeds the onset
+    // detector with a transient measure (helps hi-hats/snares register).
+    let spectralFlux = 0
+    if (this.prevFreq.length === bins) {
+      let positive = 0
+      for (let i = 0; i < bins; i += 1) {
+        const diff = this.freq[i] - this.prevFreq[i]
+        if (diff > 0) positive += diff
+      }
+      spectralFlux = Math.min(1, (positive / Math.max(1, bins) / 255) * 3)
+      this.prevFreq.set(this.freq)
+    } else {
+      this.prevFreq = new Uint8Array(this.freq)
+    }
+
     let sum = 0
     for (let i = 0; i < this.wave.length; i += 1) {
       const v = (this.wave[i] - 128) / 128
@@ -138,6 +314,11 @@ export class AudioEngine {
     this.gateEnv += (target.level - this.gateEnv) * (target.level > this.gateEnv ? 0.45 : 0.035)
     const g = Math.min(1, Math.max(0, (this.gateEnv - 0.04) / 0.18))
     const gate = g * g * (3 - 2 * g)
+    const beatInfo = this.beat.update(
+      clockSeconds(),
+      { level: target.level, bass: target.bass, energy: spectralFlux },
+      { active: true, manualBpm: settings.manualBpm, latencyMs: settings.latencyMs },
+    )
     this.smooth = {
       level: this.smooth.level + (target.level - this.smooth.level) * k,
       bass: this.smooth.bass + (target.bass - this.smooth.bass) * k,
@@ -145,6 +326,12 @@ export class AudioEngine {
       treble: this.smooth.treble + (target.treble - this.smooth.treble) * k,
       gate,
       active: true,
+      bpm: beatInfo.bpm,
+      beatPhase: beatInfo.beatPhase,
+      beatPulse: beatInfo.beatPulse,
+      beatCount: beatInfo.beatCount,
+      barCount: beatInfo.barCount,
+      tempoLocked: beatInfo.tempoLocked,
     }
     return this.smooth
   }

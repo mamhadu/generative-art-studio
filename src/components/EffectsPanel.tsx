@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { AudioWaveform, Film, Mic, Music, Square, Sparkles, Upload } from 'lucide-react'
+import { AudioWaveform, Film, Mic, MonitorPlay, Music, Square, Sparkles, Upload } from 'lucide-react'
 import type { AudioLevels, AudioSettings, PostParams } from '../studio/types'
 import { RangeControl, Section, Toggle } from './ui'
 
@@ -23,6 +23,7 @@ export function EffectsPanel({
   onAudioChange,
   onMic,
   onFile,
+  onSystem,
   onStopAudio,
   onResetPost,
 }: {
@@ -35,6 +36,7 @@ export function EffectsPanel({
   onAudioChange: <K extends keyof AudioSettings>(key: K, value: AudioSettings[K]) => void
   onMic: () => void
   onFile: (file: File) => void
+  onSystem: () => void
   onStopAudio: () => void
   onResetPost: () => void
 }) {
@@ -72,6 +74,9 @@ export function EffectsPanel({
           <button className="btn" onClick={() => fileRef.current?.click()} disabled={audioBusy}>
             <Music size={13} /> Audio file
           </button>
+          <button className="btn" onClick={onSystem} disabled={audioBusy} title="Capture tab or system audio (Chrome/Edge)">
+            <MonitorPlay size={13} /> System audio
+          </button>
           <button className="btn ghost icon" onClick={onStopAudio} disabled={!levels.active} title="Stop audio input">
             <Square size={12} />
           </button>
@@ -89,6 +94,13 @@ export function EffectsPanel({
         </div>
         {audio.fileName && <div className="file-name"><Music size={11} /> {audio.fileName}</div>}
         {audioError && <div className="inline-error">{audioError}</div>}
+        <div className="fx-tempo mono">
+          <span className={`status-pill ${levels.tempoLocked ? 'on' : ''}`}>
+            {audio.manualBpm > 0 ? 'MANUAL' : levels.tempoLocked ? 'LOCKED' : 'TEMPO —'}
+          </span>
+          <strong>{levels.tempoLocked ? `${levels.bpm.toFixed(1)} BPM` : 'waiting for beat'}</strong>
+          {levels.tempoLocked && <span>bar {levels.barCount + 1} · beat {(levels.beatCount % 4) + 1}/4</span>}
+        </div>
         <div className="audio-meters">
           {(['level', 'bass', 'mid', 'treble', 'gate'] as const).map((band) => (
             <div key={band} className="meter">
@@ -99,7 +111,7 @@ export function EffectsPanel({
         </div>
         <Toggle
           label="Use audio modulation"
-          hint="Mic input is analysed locally and never recorded"
+          hint="Silence fades the screen to black while on"
           checked={audio.enabled}
           onChange={(v) => onAudioChange('enabled', v)}
         />
@@ -152,7 +164,8 @@ export function EffectsPanel({
         </div>
       </Section>
       <div className="audio-disclaimer">
-        <Upload size={12} /> Microphone access is requested only when you press Microphone. Everything stays in this tab.
+        <Upload size={12} /> Audio is analysed locally — never uploaded. System audio needs Chrome/Edge and the
+        “Share audio” option. Tempo, beat sync, deck and drive live in the Show tab.
       </div>
     </>
   )

@@ -20,7 +20,7 @@ import {
 import type { CaptureSize, RecordingSettings } from '../studio/types'
 import type { RecordResult } from '../studio/recorder'
 import { formatBytes, formatTime } from '../studio/defaults'
-import { NumberField, Section } from './ui'
+import { NumberField, RangeControl, Section, Toggle } from './ui'
 
 export type RecordState = 'idle' | 'countdown' | 'recording' | 'processing'
 
@@ -64,6 +64,9 @@ export function CapturePanel({
   onHelp,
   recordingSupported,
   canCapture,
+  audioActive,
+  audioFileName,
+  initialAudioNote,
 }: {
   recSettings: RecordingSettings
   onRecSettings: (next: RecordingSettings) => void
@@ -88,6 +91,9 @@ export function CapturePanel({
   onHelp: () => void
   recordingSupported: boolean
   canCapture: boolean
+  audioActive: boolean
+  audioFileName: string
+  initialAudioNote: string
 }) {
   const projectRef = useRef<HTMLInputElement>(null)
   const fpsFrames = Math.round(recSettings.fps * recSettings.duration)
@@ -184,6 +190,37 @@ export function CapturePanel({
         </div>
         <div className="capture-warning">
           Capture is framed at 16:9. Auto-stop ends the recording after the duration.
+        </div>
+
+        <Toggle
+          label="Record show audio"
+          hint={
+            audioActive
+              ? `Mixes active audio${audioFileName ? ` · ${audioFileName}` : ''} into the video`
+              : 'No active audio input yet — start a source in FX to embed sound'
+          }
+          checked={recSettings.captureAudio}
+          onChange={(v) => {
+            if (recState === 'idle') onRecSettings({ ...recSettings, captureAudio: v })
+          }}
+        />
+        {recSettings.captureAudio && (
+          <RangeControl
+            label="Audio sync offset (delay audio in recording)"
+            value={recSettings.audioOffsetMs}
+            min={0}
+            max={2000}
+            step={10}
+            unit="ms"
+            onChange={(v) => {
+              if (recState === 'idle') onRecSettings({ ...recSettings, audioOffsetMs: v })
+            }}
+          />
+        )}
+        <div className="hint-text">
+          {audioActive
+            ? 'Audio is tapped straight from the live analyser (file, mic or system audio) and muxed with the canvas video. Silence between tracks is preserved.'
+            : 'Start a file, microphone or system-audio source in FX first. The tap works even if audio modulation is switched off.'}
         </div>
 
         {recState === 'idle' && (
@@ -284,9 +321,11 @@ export function CapturePanel({
           <Check size={11} />
         </div>
         <div className="hint-text">
-          A project captures the engine, seed, parameters, palette, post FX, audio mappings and animation keyframes.
-          Share links reopen the exact same setup.
+          A project captures the engine, seed, parameters, palette, post FX, audio mappings, show/deck setup, MIDI
+          mappings and animation keyframes. Share links reopen the same setup — but not your music file. After
+          opening a shared link, load your own track in FX → Audio file to restart reactivity.
         </div>
+        {initialAudioNote && <div className="inline-note">{initialAudioNote}</div>}
       </Section>
 
       <button className="btn ghost wide" onClick={onHelp}>
@@ -294,7 +333,8 @@ export function CapturePanel({
       </button>
       <div className="support-note">
         {recSettings.duration === 0 ? 'Duration 0 is manual.' : 'Recording stops automatically.'} MP4 (H.264) is
-        used only when the browser offers it natively; otherwise recording falls back to WebM (VP9/VP8).
+        used only when the browser offers it natively; otherwise recording falls back to WebM (VP9/VP8). Audio is
+        embedded when “Record show audio” is on and an input is running. The active show is autosaved locally.
       </div>
     </>
   )

@@ -37,6 +37,8 @@ function bitrateFor(width: number, height: number, fps: number): number {
   return Math.round(Math.min(40_000_000, Math.max(4_000_000, width * height * fps * 0.12)))
 }
 
+const AUDIO_BITRATE = 128_000
+
 export function extensionFor(mime: string): string {
   return mime.includes('mp4') ? 'mp4' : 'webm'
 }
@@ -57,9 +59,18 @@ type CaptureStream = {
   canvasTrack: CanvasCaptureMediaStreamTrack | null
 }
 
+type AttemptStream = {
+  stream: MediaStream
+  canvasTrack: CanvasCaptureMediaStreamTrack | null
+  /** Tracks created for this attempt (capture + cloned audio); safe to stop. */
+  ownedTracks: MediaStreamTrack[]
+  hasAudio: boolean
+}
+
 export class CanvasRecorder {
   private recorder: MediaRecorder | null = null
   private stream: MediaStream | null = null
+  private ownedTracks: MediaStreamTrack[] = []
   private frameTimer: number | null = null
   private chunks: Blob[] = []
   private startedAt = 0
@@ -79,6 +90,7 @@ export class CanvasRecorder {
     height: number,
     settings: RecordingSettings,
     onDone: (result: RecordResult) => void,
+    audioStream?: MediaStream | null,
   ): void {
     this.discard()
     // Only assign dimensions when needed: assigning canvas.width/height clears the
@@ -90,7 +102,7 @@ export class CanvasRecorder {
     this.height = height
     this.fps = settings.fps
     this.onDone = onDone
-    this.startMediaRecorder(canvas, settings)
+    this.startMediaRecorder(canvas, settings, audioStream ?? null)
   }
 
   /**
@@ -113,11 +125,56 @@ export class CanvasRecorder {
     return { stream: canvas.captureStream(fps), canvasTrack: null }
   }
 
-  private startMediaRecorder(canvas: HTMLCanvasElement, settings: RecordingSettings): void {
+  /**
+   * Combine the canvas capture video with fresh clones of the supplied audio
+   * tracks. The caller's original audio stream is never stopped by cleanup.
+   */
+  private buildAttemptStream(
+    canvas: HTMLCanvasElement,
+    fps: number,
+    audioTracks: MediaStreamTrack[],
+  ): AttemptStream {
+    const { stream: canvasStream, canvasTrack } = this.createCaptureStream(canvas, fps)
+    const ownedTracks: MediaStreamTrack[] = []
+    const combined = new MediaStream()
+    for (const track of canvasStream.getTracks()) {
+      ownedTracks.push(track)
+      combined.addTrack(track)
+    }
+
+    let hasAudio = false
+    for (const track of audioTracks) {
+      let clone: MediaStreamTrack | null = null
+      if (typeof track.clone === 'function') {
+        try {
+          clone = track.clone()
+        } catch {
+          clone = null
+        }
+      }
+      if (clone) {
+        ownedTracks.push(clone)
+        combined.addTrack(clone)
+      } else {
+        // No clone support: share the caller's track and never stop it.
+        combined.addTrack(track)
+      }
+      hasAudio = true
+    }
+
+    return { stream: combined, canvasTrack, ownedTracks, hasAudio }
+  }
+
+  private startMediaRecorder(
+    canvas: HTMLCanvasElement,
+    settings: RecordingSettings,
+    audioStream: MediaStream | null,
+  ): void {
     if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
       throw new Error('Video recording is not supported in this browser.')
     }
     const { width, height } = this
+    const sourceAudioTracks = audioStream ? audioStream.getAudioTracks() : []
 
     // Try each natively supported MIME type in preference order (MP4 first,
     // WebM fallback). A browser may report a type as supported yet still
@@ -130,22 +187,36 @@ export class CanvasRecorder {
 
     let lastError: unknown = null
     for (const mime of candidates) {
-      const { stream, canvasTrack } = this.createCaptureStream(canvas, settings.fps)
+      const attempt = this.buildAttemptStream(canvas, settings.fps, sourceAudioTracks)
       try {
         const options: MediaRecorderOptions = { videoBitsPerSecond: bitrateFor(width, height, settings.fps) }
+        if (attempt.hasAudio) options.audioBitsPerSecond = AUDIO_BITRATE
         if (mime) options.mimeType = mime
-        const recorder = new MediaRecorder(stream, options)
-        this.attachRecorder(recorder, stream, canvasTrack, mime || recorder.mimeType)
+        const recorder = new MediaRecorder(attempt.stream, options)
+        this.attachRecorder(
+          recorder,
+          attempt.stream,
+          attempt.canvasTrack,
+          attempt.ownedTracks,
+          mime || recorder.mimeType,
+        )
         recorder.start(250)
-        this.startFrameRequests(canvasTrack, settings.fps)
+        this.startFrameRequests(attempt.canvasTrack, settings.fps)
         return
       } catch (error) {
-        // Unsupported format/mime type in this browser — stop this stream and
-        // try the next candidate (which eventually reaches WebM).
+        // Unsupported format/mime type in this browser — stop only the tracks
+        // created for this attempt and try the next candidate (eventually WebM).
         lastError = error
-        stream.getTracks().forEach((track) => track.stop())
+        attempt.ownedTracks.forEach((track) => {
+          try {
+            track.stop()
+          } catch {
+            /* already stopped */
+          }
+        })
         this.recorder = null
         this.stream = null
+        this.ownedTracks = []
       }
     }
     throw lastError instanceof Error ? lastError : new Error('Video recording is not supported in this browser.')
@@ -155,10 +226,12 @@ export class CanvasRecorder {
     recorder: MediaRecorder,
     stream: MediaStream,
     canvasTrack: CanvasCaptureMediaStreamTrack | null,
+    ownedTracks: MediaStreamTrack[],
     requestedMime: string,
   ): void {
     this.recorder = recorder
     this.stream = stream
+    this.ownedTracks = ownedTracks
     this.chunks = []
     this.startedAt = performance.now()
     // recorder.mimeType is the actually-selected container/codec — trust it
@@ -213,12 +286,23 @@ export class CanvasRecorder {
     }
   }
 
+  private stopOwnedTracks(): void {
+    for (const track of this.ownedTracks) {
+      try {
+        track.stop()
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.ownedTracks = []
+  }
+
   private discard(): void {
     if (this.frameTimer !== null) {
       window.clearInterval(this.frameTimer)
       this.frameTimer = null
     }
-    this.stream?.getTracks().forEach((track) => track.stop())
+    this.stopOwnedTracks()
     this.stream = null
     this.recorder = null
     this.chunks = []
@@ -229,7 +313,7 @@ export class CanvasRecorder {
       window.clearInterval(this.frameTimer)
       this.frameTimer = null
     }
-    this.stream?.getTracks().forEach((track) => track.stop())
+    this.stopOwnedTracks()
     this.stream = null
   }
 

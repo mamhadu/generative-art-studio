@@ -78,6 +78,12 @@ export function resolveParams(
     if (frames && frames.length) out[def.key] = clamp(evaluateTrack(frames, t), def.min, def.max)
   }
   if (audio?.enabled && levels?.active) {
+    // Global intensity + per-engine auto-drive scale the modulation depth.
+    // Both default to 1, so existing behaviour is preserved.
+    const driveGain = Math.max(
+      0,
+      (audio.masterIntensity ?? 1) * (audio.autoDrive?.[engineId] ?? 1),
+    )
     const bands = {
       level: levels.level,
       bass: levels.bass,
@@ -105,12 +111,13 @@ export function resolveParams(
       // and negative ones (Julia constants), and it saturates at the max
       // instead of overshooting when gain is cranked. Silence (energy 0)
       // leaves the base value untouched.
-      const drive = energy * amount * 0.85
+      const drive = energy * amount * 0.85 * driveGain
       const scaled = baseValue + (def.max - baseValue) * drive
       out[def.key] = clamp(scaled, def.min, def.max)
     }
     if ('paletteShift' in out && audioOverrides?.[trackKey(engineId, 'paletteShift')] !== false) {
-      out.paletteShift = (((out.paletteShift + levels.treble * audio.mapShift * 0.35) % 1) + 1) % 1
+      out.paletteShift =
+        (((out.paletteShift + levels.treble * audio.mapShift * 0.35 * driveGain) % 1) + 1) % 1
     }
   }
   return out
