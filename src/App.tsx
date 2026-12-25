@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowLeftRight,
   Camera,
   CircleHelp,
   Download,
   Expand,
   Image,
   Maximize2,
+  MonitorPlay,
+  Music,
   Pause,
   Play,
   Radio,
@@ -16,19 +19,24 @@ import {
   Shuffle,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Undo2,
   Video,
   WandSparkles,
   X,
+  Zap,
 } from 'lucide-react'
-import { ENGINE_MAP, PRESETS, defaultParams, mergeParams } from './studio/catalog'
+import { ENGINE_MAP, ENGINES, PRESETS, defaultParams, mergeParams } from './studio/catalog'
+import { PALETTES } from './studio/palettes'
 import {
   DEFAULT_AUDIO,
   DEFAULT_POST,
   DEFAULT_RECORDING,
+  DEFAULT_SHOW,
   EMPTY_LEVELS,
   captureSize as computeCaptureSize,
   createInitialState,
+  defaultDeck,
   encodeSnapshot,
   formatBytes,
   formatTime,
@@ -36,36 +44,57 @@ import {
   randomizeEngine,
   readSnapshotFromLocation,
   sanitizeSnapshot,
+  sceneFromPreset,
+  sceneFromState,
   snapshotJson,
 } from './studio/defaults'
 import type {
   AudioLevels,
   AudioSettings,
+  DeckState,
   EngineId,
   EngineInstance,
+  MidiBinding,
+  MidiSetting,
   ParamMap,
   PointerState,
   PostParams,
   RecordingSettings,
+  SceneState,
+  ShowSettings,
   StudioSnapshot,
   TimelineState,
 } from './studio/types'
 import { createEngine } from './engines/registry'
 import { Compositor } from './studio/compositor'
 import { AudioEngine } from './studio/audio'
+import { TapTempo } from './studio/beat'
 import { CanvasRecorder, bestMime, type RecordResult } from './studio/recorder'
 import { buildZip, downloadBlob, type ZipEntry } from './studio/zip'
 import { resolveParams } from './studio/timeline'
 import { addKeyframe } from './studio/timeline'
+import { loadAutosave, saveAutosave } from './studio/autosave'
+import { initInstallPrompt, isIos, isStandalone, onInstallAvailability, promptInstall } from './studio/pwa'
+import { detectWebGLSupport, engineNeedsWebGL, fallbackEngineFor } from './studio/webgl'
+import { OutputWindow } from './studio/outputWindow'
+import { useMidiController } from './hooks/useMidi'
 import { EngineStrip, LeftPanel } from './components/LeftPanel'
 import { ParameterPanel } from './components/ParameterPanel'
 import { EffectsPanel } from './components/EffectsPanel'
+import { ShowPanel } from './components/ShowPanel'
 import { CapturePanel, type ExportState, type RecordState } from './components/CapturePanel'
 import { TimelinePanel } from './components/TimelinePanel'
 import type { ParamDef } from './studio/types'
 
-type Tab = 'controls' | 'fx' | 'capture'
+type Tab = 'controls' | 'fx' | 'show' | 'capture'
 type Size = { width: number; height: number }
+type Transition = {
+  engine: EngineInstance
+  scene: SceneState
+  target: 'a' | 'b' | null
+  startedAt: number
+  duration: number
+}
 
 const EMPTY_POINTER: PointerState = {
   x: 0,
@@ -90,7 +119,22 @@ function nextFrame(): Promise<void> {
 
 export default function App() {
   const initialRef = useRef<StudioSnapshot | null>(null)
-  if (!initialRef.current) initialRef.current = readSnapshotFromLocation() ?? createInitialState()
+  const initialSourceRef = useRef<'share' | 'autosave' | 'fresh'>('fresh')
+  if (!initialRef.current) {
+    const shared = readSnapshotFromLocation()
+    if (shared) {
+      initialRef.current = shared
+      initialSourceRef.current = 'share'
+    } else {
+      const saved = loadAutosave()
+      if (saved) {
+        initialRef.current = saved.snapshot
+        initialSourceRef.current = 'autosave'
+      } else {
+        initialRef.current = createInitialState()
+      }
+    }
+  }
   const [studio, setStudio] = useState<StudioSnapshot>(initialRef.current)
   const [running, setRunning] = useState(true)
   const [playhead, setPlayhead] = useState(0)
@@ -115,13 +159,30 @@ export default function App() {
   const [audioBusy, setAudioBusy] = useState(false)
   const [audioError, setAudioError] = useState('')
   const [historyTick, setHistoryTick] = useState(0)
+  const [gl] = useState(() => detectWebGLSupport())
+  const [showMode, setShowMode] = useState(false)
+  const [blackout, setBlackout] = useState(false)
+  const [freeze, setFreeze] = useState(false)
+  const [outputOpen, setOutputOpen] = useState(false)
+  const [installAvailable, setInstallAvailable] = useState(false)
+  const [transitioning, setTransitioning] = useState(false)
+  const [transitionTarget, setTransitionTarget] = useState<'a' | 'b' | null>(null)
+  const [transitionProgress, setTransitionProgress] = useState(0)
+  const [audioReloadNote, setAudioReloadNote] = useState('')
+  const [glNoticeDismissed, setGlNoticeDismissed] = useState(false)
 
   const stageRef = useRef<HTMLDivElement>(null)
   const presentRef = useRef<HTMLCanvasElement>(null)
   const presentCtxRef = useRef<CanvasRenderingContext2D | null>(null)
   const compositorRef = useRef<Compositor | null>(null)
   const engineRef = useRef<EngineInstance | null>(null)
+  const transitionRef = useRef<Transition | null>(null)
+  const startTransitionRef = useRef<(scene: SceneState, target: 'a' | 'b' | null) => void>(() => {})
+  const adoptedRef = useRef<{ engineId: EngineId; seed: number; engine: EngineInstance } | null>(null)
+  const lastBarRef = useRef(-1)
   const audioRef = useRef<AudioEngine | null>(null)
+  const outputWindowRef = useRef<OutputWindow | null>(null)
+  const tapTempoRef = useRef(new TapTempo())
   const recorderRef = useRef<CanvasRecorder | null>(null)
   const recordCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const pointerRef = useRef<PointerState>({ ...EMPTY_POINTER })
@@ -131,6 +192,12 @@ export default function App() {
   const simTimeRef = useRef(0)
   const runningRef = useRef(true)
   runningRef.current = running
+  const blackoutRef = useRef(false)
+  blackoutRef.current = blackout
+  const freezeRef = useRef(false)
+  freezeRef.current = freeze
+  const showModeRef = useRef(false)
+  showModeRef.current = showMode
   const recSettingsRef = useRef(recSettings)
   recSettingsRef.current = recSettings
   const recStateRef = useRef<RecordState>('idle')
@@ -178,6 +245,58 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3600)
   }, [])
 
+  // Restored session notice (shared links never carry audio files; browsers
+  // never resume autoplayed audio on refresh).
+  useEffect(() => {
+    const saved = initialRef.current
+    if (!saved) return
+    const source = initialSourceRef.current
+    if (source === 'autosave') notify('Restored your autosaved show')
+    if (source === 'share') notify('Shared show loaded · load your own track in FX if needed')
+    if (source !== 'fresh' && saved.audio.fileName) {
+      setAudioReloadNote(
+        source === 'share'
+          ? `This shared link includes the visual setup, not the music file “${saved.audio.fileName}”. Open FX → Audio file to load your track and restart reactivity.`
+          : `Restored your autosaved show. Browsers require you to reload audio: open FX → Audio file to restart “${saved.audio.fileName}”.`,
+      )
+    }
+  }, [notify])
+
+  // Installable PWA prompt.
+  useEffect(() => {
+    const detachPrompt = initInstallPrompt()
+    const off = onInstallAvailability(setInstallAvailable)
+    return () => {
+      off()
+      detachPrompt()
+    }
+  }, [])
+
+  // Local autosave so a refresh never loses the show setup (audio.enabled stays
+  // false in storage for the same reason snapshots force it off).
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveAutosave({ ...studio, audio: { ...studio.audio, enabled: false } })
+    }, 450)
+    return () => window.clearTimeout(timer)
+  }, [studio])
+
+  // Show mode takes over the whole viewport; stop the page behind it scrolling.
+  useEffect(() => {
+    document.body.classList.toggle('show-mode-active', showMode)
+    return () => document.body.classList.remove('show-mode-active')
+  }, [showMode])
+
+  // Keep the output-window button in sync if the popup is closed from its own
+  // window (Esc) or by the browser.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const out = outputWindowRef.current
+      if (out) setOutputOpen(out.isOpen)
+    }, 600)
+    return () => window.clearInterval(id)
+  }, [])
+
   const seek = useCallback((t: number) => {
     const next = Math.max(0, Math.min(studioRef.current.timeline.duration, t))
     playheadRef.current = next
@@ -193,8 +312,45 @@ export default function App() {
 
   // ---------------------------------------------------------------- engine lifecycle
   useEffect(() => {
-    let instance: EngineInstance | null = null
     engineErrorRef.current = false
+
+    // A deck crossfade can hand over its already-running target engine to the
+    // lifecycle so the swap happens without dropping a frame.
+    const adopted = adoptedRef.current
+    if (adopted && adopted.engineId === studio.engineId && adopted.seed === studio.seed) {
+      adoptedRef.current = null
+      const instance = adopted.engine
+      engineRef.current = instance
+      setEngineReady(true)
+      setEngineError('')
+      return () => {
+        if (engineRef.current === instance) engineRef.current = null
+        instance.dispose()
+      }
+    }
+
+    // WebGL2 machines: auto-fall back to the CPU engine with a clear notice.
+    if (engineNeedsWebGL(studio.engineId) && !gl.supported) {
+      const fallback = fallbackEngineFor(studio.engineId)
+      const currentName = ENGINE_MAP[studio.engineId].name
+      const fallbackName = ENGINE_MAP[fallback].name
+      setEngineReady(false)
+      setEngineError('')
+      notify(
+        `${currentName} needs WebGL2 (${gl.reason || 'not available'}). Switched to ${fallbackName}.`,
+        'error',
+      )
+      setStudio((state) =>
+        state.engineId === fallback
+          ? state
+          : { ...state, engineId: fallback, params: mergeParams(fallback, undefined) },
+      )
+      setPresetId('custom')
+      setResetToken((v) => v + 1)
+      return
+    }
+
+    let instance: EngineInstance | null = null
     try {
       instance = createEngine(studio.engineId, studio.seed, studioRef.current.params)
       const rect = stageRef.current?.getBoundingClientRect()
@@ -208,6 +364,24 @@ export default function App() {
       setEngineError('')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      // A machine that has WebGL2 but cannot initialise float-target shaders
+      // gets the same CPU fallback as a machine without WebGL2 at all.
+      if (engineNeedsWebGL(studio.engineId)) {
+        const fallback = fallbackEngineFor(studio.engineId)
+        notify(
+          `${ENGINE_MAP[studio.engineId].name} failed to initialise (${message}). Switched to ${ENGINE_MAP[fallback].name}.`,
+          'error',
+        )
+        setStudio((state) => ({
+          ...state,
+          engineId: fallback,
+          params: mergeParams(fallback, undefined),
+        }))
+        setPresetId('custom')
+        setResetToken((v) => v + 1)
+        setEngineReady(false)
+        return
+      }
       setEngineError(message)
       setEngineReady(false)
       engineRef.current = null
@@ -217,7 +391,7 @@ export default function App() {
       instance?.dispose()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studio.engineId, studio.seed, resetToken])
+  }, [studio.engineId, studio.seed, resetToken, gl])
 
   // ---------------------------------------------------------------- resize tracking
   useEffect(() => {
@@ -241,21 +415,50 @@ export default function App() {
     let uiLast = 0
     const pointer = pointerRef.current
 
-    const drawPresent = (ctx: CanvasRenderingContext2D, engine: EngineInstance, w: number, h: number, gate = 1) => {
-      compositor.draw(ctx, engine.canvas, w, h, studioRef.current.post, engine.pixelated)
+    const fillBlack = (ctx: CanvasRenderingContext2D, w: number, h: number, alpha: number) => {
+      if (alpha <= 0) return
+      ctx.save()
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.globalAlpha = 1
+      ctx.filter = 'none'
+      ctx.fillStyle = `rgba(0,0,0,${Math.min(1, Math.max(0, alpha))})`
+      ctx.fillRect(0, 0, w, h)
+      ctx.restore()
+    }
+
+    const paint = (
+      ctx: CanvasRenderingContext2D,
+      main: EngineInstance,
+      w: number,
+      h: number,
+      gate: number,
+      levels: AudioLevels | null,
+      black: boolean,
+      mix = 0,
+    ) => {
+      const current = studioRef.current
+      const trans = transitionRef.current
+      if (trans) {
+        compositor.drawCrossfade(
+          ctx,
+          main.canvas,
+          trans.engine.canvas,
+          mix,
+          w,
+          h,
+          current.post,
+          main.pixelated || trans.engine.pixelated,
+          levels,
+        )
+      } else {
+        compositor.draw(ctx, main.canvas, w, h, current.post, main.pixelated, levels)
+      }
       // Visualizer silence gate: while audio drives the show, fade the picture
       // to black as the music stops (gate 0 = digital silence) and bring it
       // back with the next sound. Applied last so post FX layers can't leak
       // graphics through a blackout.
-      if (gate < 0.999) {
-        ctx.save()
-        ctx.globalCompositeOperation = 'source-over'
-        ctx.globalAlpha = 1
-        ctx.filter = 'none'
-        ctx.fillStyle = `rgba(0,0,0,${Math.min(1, Math.max(0, 1 - gate))})`
-        ctx.fillRect(0, 0, w, h)
-        ctx.restore()
-      }
+      if (gate < 0.999) fillBlack(ctx, w, h, 1 - gate)
+      if (black) fillBlack(ctx, w, h, 1)
     }
 
     const frame = (now: number) => {
@@ -293,7 +496,8 @@ export default function App() {
 
       const current = studioRef.current
       const timeline = current.timeline
-      if (runningRef.current) {
+      const moving = runningRef.current && !freezeRef.current
+      if (moving) {
         simTimeRef.current += dt
         if (timeline.animate) {
           let t = playheadRef.current + dt
@@ -321,38 +525,105 @@ export default function App() {
       pointer.dx = pointer.x - pointer.px
       pointer.dy = pointer.y - pointer.py
       const clock = {
-        dt: runningRef.current ? dt : 0,
+        dt: moving ? dt : 0,
         loop,
         paletteId: current.paletteId,
       }
+      const trans = transitionRef.current
+      let mix = 0
+      if (trans) {
+        mix = Math.min(1, Math.max(0, (now - trans.startedAt) / Math.max(1, trans.duration)))
+      }
       try {
         engine.step(clock, effective, pointer)
+        if (trans) {
+          const targetEffective = resolveParams(
+            trans.scene.engineId,
+            trans.scene.params,
+            timeline,
+            playheadRef.current,
+            current.audio,
+            levels,
+            current.audioOverrides,
+          )
+          trans.engine.step(
+            { dt: moving ? dt : 0, loop, paletteId: trans.scene.paletteId },
+            targetEffective,
+            pointer,
+          )
+        }
       } catch (error) {
         if (!engineErrorRef.current) {
           engineErrorRef.current = true
           const message = error instanceof Error ? error.message : String(error)
           setEngineError(message)
         }
-        drawPresent(ctx, engine, w, h, gate)
+        paint(ctx, engine, w, h, gate, levels, blackoutRef.current, mix)
         return
       }
-      drawPresent(ctx, engine, w, h, gate)
+      paint(ctx, engine, w, h, gate, levels, blackoutRef.current, mix)
 
       if (recordingRef.current && recordCanvasRef.current) {
         const record = recordCanvasRef.current
         const rctx = record.getContext('2d', { alpha: false })
-        if (rctx) {
-          compositor.draw(rctx, engine.canvas, record.width, record.height, current.post, engine.pixelated)
-          if (gate < 0.999) {
-            rctx.save()
-            rctx.globalCompositeOperation = 'source-over'
-            rctx.globalAlpha = 1
-            rctx.filter = 'none'
-            rctx.fillStyle = `rgba(0,0,0,${Math.min(1, Math.max(0, 1 - gate))})`
-            rctx.fillRect(0, 0, record.width, record.height)
-            rctx.restore()
+        if (rctx) paint(rctx, engine, record.width, record.height, gate, levels, blackoutRef.current, mix)
+      }
+
+      // Beat-quantised show automation. Changes land on bar lines while the
+      // tempo grid is locked; silence stops the automation and resets the cursor.
+      if (levels.active && levels.tempoLocked && moving) {
+        if (lastBarRef.current < 0) lastBarRef.current = levels.barCount
+        const bar = levels.barCount
+        if (bar !== lastBarRef.current) {
+          lastBarRef.current = bar
+          const state = studioRef.current
+          if (bar > 0 && state.show.paletteBars > 0 && bar % state.show.paletteBars === 0) {
+            const idx = PALETTES.findIndex((p) => p.id === state.paletteId)
+            const nextId = PALETTES[(idx + 1) % PALETTES.length]?.id
+            if (nextId) setStudio((st) => ({ ...st, paletteId: nextId }))
+          }
+          if (
+            bar > 0 &&
+            state.show.sceneBars > 0 &&
+            state.show.sceneQueue.length > 0 &&
+            bar % state.show.sceneBars === 0 &&
+            !transitionRef.current
+          ) {
+            const pos = state.show.sceneQueuePos % state.show.sceneQueue.length
+            const scene = sceneFromPreset(state.show.sceneQueue[pos])
+            const nextPos = (pos + 1) % state.show.sceneQueue.length
+            if (scene) {
+              setStudio((st) => ({ ...st, show: { ...st.show, sceneQueuePos: nextPos } }))
+              startTransitionRef.current(scene, null)
+            }
           }
         }
+      } else if (!levels.active) {
+        lastBarRef.current = -1
+      }
+
+      // Finish an A/B crossfade: hand the target engine to the lifecycle effect
+      // (via adoptedRef) and let the old engine's effect cleanup dispose it.
+      if (trans && mix >= 1) {
+        adoptedRef.current = {
+          engineId: trans.scene.engineId,
+          seed: trans.scene.seed,
+          engine: trans.engine,
+        }
+        engineRef.current = trans.engine
+        transitionRef.current = null
+        setTransitioning(false)
+        setTransitionProgress(0)
+        setTransitionTarget(null)
+        setStudio((st) => ({
+          ...st,
+          engineId: trans.scene.engineId,
+          seed: trans.scene.seed,
+          params: { ...trans.scene.params },
+          paletteId: trans.scene.paletteId,
+        }))
+        setPresetId('custom')
+        setResetToken((v) => v + 1)
       }
 
       pointer.px = pointer.x
@@ -364,6 +635,10 @@ export default function App() {
         setPlayhead(playheadRef.current)
         setSimTime(simTimeRef.current)
         setAudioLevels(levels)
+        if (transitionRef.current) {
+          const t = transitionRef.current
+          setTransitionProgress(Math.min(1, Math.max(0, (now - t.startedAt) / Math.max(1, t.duration))))
+        }
       }
       fpsRef.current.frames += 1
       if (now - fpsRef.current.last > 600) {
@@ -377,6 +652,9 @@ export default function App() {
     return () => {
       cancelAnimationFrame(raf)
       compositorRef.current = null
+      const t = transitionRef.current
+      transitionRef.current = null
+      t?.engine.dispose()
     }
   }, [])
 
@@ -428,6 +706,18 @@ export default function App() {
     pointerRef.current.over = false
   }
 
+  // ---------------------------------------------------------------- transitions
+  const cancelTransition = () => {
+    const trans = transitionRef.current
+    transitionRef.current = null
+    trans?.engine.dispose()
+    if (trans) {
+      setTransitioning(false)
+      setTransitionTarget(null)
+      setTransitionProgress(0)
+    }
+  }
+
   // ---------------------------------------------------------------- studio mutation helpers
   const updateParams = (key: string, value: number) => {
     setStudio((state) => ({ ...state, params: { ...state.params, [key]: value } }))
@@ -469,6 +759,7 @@ export default function App() {
 
   const changeEngine = (id: EngineId) => {
     if (id === studio.engineId) return
+    cancelTransition()
     setStudio((state) => ({
       ...state,
       engineId: id,
@@ -484,6 +775,7 @@ export default function App() {
   const loadPreset = (id: string) => {
     const preset = PRESETS.find((p) => p.id === id)
     if (!preset) return
+    cancelTransition()
     setStudio((state) => ({
       ...state,
       engineId: preset.engineId,
@@ -500,6 +792,7 @@ export default function App() {
   }
 
   const randomize = () => {
+    cancelTransition()
     const current = studioRef.current
     const next = randomizeEngine(current.engineId, current.params)
     setStudio((state) => ({ ...state, params: next.params, paletteId: next.paletteId, seed: next.seed }))
@@ -512,12 +805,14 @@ export default function App() {
   }
 
   const mutate = () => {
+    cancelTransition()
     setStudio((state) => ({ ...state, params: mutateEngine(state.engineId, state.params) }))
     setPresetId('custom')
     notify('Mutated current experiment')
   }
 
   const newSeed = () => {
+    cancelTransition()
     const seed = Math.floor(Math.random() * 99991) + 1
     setStudio((state) => ({ ...state, seed }))
     resetClock()
@@ -538,6 +833,7 @@ export default function App() {
     if (key === 'enabled' && !value && audioRef.current) {
       // Turning modulation off keeps the source running; Stop releases it.
     }
+    if (key === 'manualBpm' && value === 0) tapTempoRef.current.reset()
     setStudio((state) => ({ ...state, audio: { ...state.audio, [key]: value } }))
   }
 
@@ -551,6 +847,7 @@ export default function App() {
     setAudioError('')
     try {
       await getAudio().startMic()
+      setAudioReloadNote('')
       setStudio((state) => ({ ...state, audio: { ...state.audio, enabled: true, source: 'mic', fileName: '' } }))
       notify('Microphone input active')
     } catch (error) {
@@ -567,6 +864,7 @@ export default function App() {
     setAudioError('')
     try {
       await getAudio().startFile(file)
+      setAudioReloadNote('')
       setStudio((state) => ({
         ...state,
         audio: { ...state.audio, enabled: true, source: 'file', fileName: file.name },
@@ -581,12 +879,337 @@ export default function App() {
     }
   }
 
+  const startSystemAudio = async () => {
+    setAudioBusy(true)
+    setAudioError('')
+    try {
+      await getAudio().startSystemAudio()
+      setAudioReloadNote('')
+      setStudio((state) => ({
+        ...state,
+        audio: { ...state.audio, enabled: true, source: 'system', fileName: '' },
+      }))
+      notify('System audio active — play music in another tab')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'System audio capture unavailable'
+      setAudioError(message)
+      notify(message, 'error')
+    } finally {
+      setAudioBusy(false)
+    }
+  }
+
   const stopAudio = () => {
     audioRef.current?.stop()
+    tapTempoRef.current.reset()
     setStudio((state) => ({ ...state, audio: { ...state.audio, enabled: false } }))
     setAudioLevels(EMPTY_LEVELS)
     notify('Audio input stopped')
   }
+
+  // ---------------------------------------------------------------- live show / deck / tempo
+  const updateShow = (patch: Partial<ShowSettings>) => {
+    setStudio((state) => ({ ...state, show: { ...state.show, ...patch } }))
+  }
+
+  const changeEngineDrive = (engineId: EngineId, value: number) => {
+    setStudio((state) => ({
+      ...state,
+      audio: {
+        ...state.audio,
+        autoDrive: { ...state.audio.autoDrive, [engineId]: Math.max(0, Math.min(2, value)) },
+      },
+    }))
+  }
+
+  const cyclePalette = (direction: 1 | -1) => {
+    setStudio((state) => {
+      const idx = PALETTES.findIndex((p) => p.id === state.paletteId)
+      const next = PALETTES[(idx + direction + PALETTES.length) % PALETTES.length]
+      return next ? { ...state, paletteId: next.id } : state
+    })
+  }
+
+  const toggleBlackout = () => {
+    setBlackout((v) => {
+      const next = !v
+      notify(next ? 'Blackout on' : 'Blackout off')
+      return next
+    })
+  }
+
+  const toggleFreeze = () => {
+    setFreeze((v) => {
+      const next = !v
+      notify(next ? 'Simulation frozen' : 'Simulation running')
+      return next
+    })
+  }
+
+  const toggleShowMode = () => {
+    setShowMode((v) => {
+      const next = !v
+      notify(next ? 'Show mode — Esc to exit' : 'Studio view')
+      return next
+    })
+  }
+
+  const toggleAudioAuto = () => {
+    setStudio((state) => {
+      const next = !state.audio.enabled
+      notify(next ? 'Audio auto-adjust on' : 'Audio auto-adjust off')
+      return { ...state, audio: { ...state.audio, enabled: next } }
+    })
+  }
+
+  const toggleOutput = () => {
+    const canvas = presentRef.current
+    if (!canvas) return
+    if (!outputWindowRef.current) outputWindowRef.current = new OutputWindow()
+    const out = outputWindowRef.current
+    const wasOpen = out.isOpen
+    const opened = out.toggle(canvas)
+    setOutputOpen(out.isOpen)
+    if (out.isOpen) notify('Clean output window opened')
+    else if (wasOpen) notify('Output window closed')
+    else if (!opened) notify('Popup blocked — allow popups to open the clean output', 'error')
+  }
+
+  const installApp = async () => {
+    if (isStandalone()) {
+      notify('Already running as an installed app')
+      return
+    }
+    if (installAvailable) {
+      const result = await promptInstall()
+      if (result === 'accepted') notify('App installed')
+      else if (result === 'dismissed') notify('Install dismissed')
+      else if (isIos()) notify('On iPhone/iPad: tap Share → Add to Home Screen')
+      else notify('Use your browser menu → Install app')
+      return
+    }
+    if (isIos()) notify('On iPhone/iPad: tap Share → Add to Home Screen')
+    else notify('Use your browser menu → Install app or Add to Home screen')
+  }
+
+  const captureDeck = (side: 'a' | 'b') => {
+    const scene = sceneFromState(studioRef.current)
+    setStudio((state) => ({ ...state, deck: { ...state.deck, [side]: scene } }))
+    notify(`Captured current scene to Deck ${side.toUpperCase()}`)
+  }
+
+  const startTransition = (scene: SceneState, target: 'a' | 'b' | null) => {
+    if (!engineRef.current) {
+      notify('Engine is still starting', 'error')
+      return
+    }
+    if (transitionRef.current) {
+      notify('A crossfade is already running')
+      return
+    }
+    const rect = stageRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    let effectiveScene = scene
+    if (engineNeedsWebGL(scene.engineId) && !gl.supported) {
+      const fallbackId = fallbackEngineFor(scene.engineId)
+      effectiveScene = {
+        engineId: fallbackId,
+        seed: scene.seed,
+        params: mergeParams(fallbackId, undefined),
+        paletteId: scene.paletteId,
+      }
+    }
+    let nextEngine: EngineInstance
+    try {
+      nextEngine = createEngine(effectiveScene.engineId, effectiveScene.seed, effectiveScene.params)
+      nextEngine.resize(rect.width, rect.height, dpr)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not start crossfade'
+      notify(message, 'error')
+      return
+    }
+    transitionRef.current = {
+      engine: nextEngine,
+      scene: { ...effectiveScene, params: { ...effectiveScene.params } },
+      target,
+      startedAt: performance.now(),
+      duration: Math.max(150, (studioRef.current.deck.transitionSec || 2) * 1000),
+    }
+    setTransitioning(true)
+    setTransitionTarget(target)
+    setTransitionProgress(0)
+    if (target) {
+      setStudio((state) => ({ ...state, deck: { ...state.deck, mix: target === 'b' ? 1 : 0 } }))
+    }
+    notify(`Fading to ${sceneTitle(effectiveScene)}`)
+  }
+  startTransitionRef.current = startTransition
+
+  const fadeDeck = (side: 'a' | 'b') => {
+    const scene = studioRef.current.deck[side]
+    if (!scene) return
+    startTransition(scene, side)
+  }
+
+  const loadDeck = (side: 'a' | 'b') => {
+    const scene = studioRef.current.deck[side]
+    if (!scene) return
+    cancelTransition()
+    setStudio((state) => ({
+      ...state,
+      engineId: scene.engineId,
+      seed: scene.seed,
+      params: { ...scene.params },
+      paletteId: scene.paletteId,
+      deck: { ...state.deck, mix: side === 'b' ? 1 : 0 },
+    }))
+    const preset = PRESETS.find(
+      (p) => p.engineId === scene.engineId && p.seed === scene.seed && p.paletteId === scene.paletteId,
+    )
+    setPresetId(preset?.id ?? 'custom')
+    resetClock()
+    setResetToken((v) => v + 1)
+    setEngineReady(false)
+    void nextFrame().then(() => setEngineReady(true))
+    notify(`Loaded Deck ${side.toUpperCase()} · ${sceneTitle(scene)}`)
+  }
+
+  const updateDeck = (patch: Partial<Pick<DeckState, 'transitionSec'>>) => {
+    setStudio((state) => ({ ...state, deck: { ...state.deck, ...patch } }))
+  }
+
+  const playQueuedScene = (direction: 1 | -1) => {
+    const state = studioRef.current
+    const queue = state.show.sceneQueue
+    if (!queue.length) {
+      notify('Scene queue is empty — add presets in Show', 'error')
+      return
+    }
+    const len = queue.length
+    const current = ((state.show.sceneQueuePos % len) + len) % len
+    const index = direction > 0 ? current : (current - 1 + len) % len
+    const nextPos = direction > 0 ? (current + 1) % len : current
+    const scene = sceneFromPreset(queue[index])
+    if (!scene) {
+      notify('Queued scene could not be found', 'error')
+      return
+    }
+    setStudio((s) => ({ ...s, show: { ...s.show, sceneQueuePos: nextPos } }))
+    if (transitionRef.current) {
+      notify('Next scene queued after the current crossfade')
+      return
+    }
+    startTransition(scene, null)
+  }
+
+  const resetQueue = () => {
+    setStudio((state) => ({
+      ...state,
+      show: { ...state.show, sceneQueue: [...DEFAULT_SHOW.sceneQueue], sceneQueuePos: 0 },
+    }))
+    notify('Scene queue reset')
+  }
+
+  const handleTapTempo = () => {
+    const bpm = tapTempoRef.current.tap(performance.now())
+    if (bpm == null) {
+      notify('Tap again to set tempo')
+      return
+    }
+    const rounded = Math.max(30, Math.min(240, Math.round(bpm * 10) / 10))
+    setStudio((state) => ({ ...state, audio: { ...state.audio, manualBpm: rounded } }))
+    notify(`Tap tempo · ${rounded.toFixed(1)} BPM`)
+  }
+
+  // ---------------------------------------------------------------- MIDI performance control
+  const handleMidiControl = (binding: MidiBinding, value: number) => {
+    const target = binding.target
+    const v = Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0))
+    if (target.kind === 'param') {
+      const meta = ENGINE_MAP[target.engineId]
+      const def = meta.params.find((d) => d.key === target.param)
+      if (!def) return
+      const raw = def.min + v * (def.max - def.min)
+      const step = def.step > 0 ? def.step : (def.max - def.min) / 100
+      const stepped = def.min + Math.round((raw - def.min) / step) * step
+      const nextValue = Number(Math.max(def.min, Math.min(def.max, stepped)).toFixed(4))
+      setStudio((state) => {
+        const audioOverrides = { ...state.audioOverrides }
+        if (binding.autoOverride) audioOverrides[`${target.engineId}.${target.param}`] = false
+        return {
+          ...state,
+          params: { ...state.params, [target.param]: nextValue },
+          audioOverrides,
+        }
+      })
+      return
+    }
+    if (target.kind === 'setting') {
+      const ranges: Record<MidiSetting, { min: number; max: number; step: number }> = {
+        masterIntensity: { min: 0, max: 2, step: 0.05 },
+        gain: { min: 0.1, max: 2, step: 0.05 },
+        mapSpeed: { min: 0, max: 1.5, step: 0.05 },
+        mapScale: { min: 0, max: 1.5, step: 0.05 },
+        mapShift: { min: 0, max: 1.5, step: 0.05 },
+        mapStrength: { min: 0, max: 1.5, step: 0.05 },
+      }
+      const range = ranges[target.setting]
+      if (!range) return
+      const raw = range.min + v * (range.max - range.min)
+      const stepped = range.min + Math.round((raw - range.min) / range.step) * range.step
+      const nextValue = Number(Math.max(range.min, Math.min(range.max, stepped)).toFixed(4))
+      setStudio((state) => ({ ...state, audio: { ...state.audio, [target.setting]: nextValue } }))
+    }
+  }
+
+  const handleMidiTrigger = (binding: MidiBinding) => {
+    const target = binding.target
+    if (target.kind === 'preset') {
+      loadPreset(target.presetId)
+      return
+    }
+    if (target.kind !== 'action') return
+    switch (target.action) {
+      case 'blackout':
+        toggleBlackout()
+        break
+      case 'freeze':
+        toggleFreeze()
+        break
+      case 'randomize':
+        randomize()
+        break
+      case 'mutate':
+        mutate()
+        break
+      case 'transition':
+        fadeDeck(studioRef.current.deck.mix >= 0.5 ? 'a' : 'b')
+        break
+      case 'toggleAuto':
+        toggleAudioAuto()
+        break
+      case 'nextScene':
+        playQueuedScene(1)
+        break
+      case 'prevScene':
+        playQueuedScene(-1)
+        break
+      case 'nextPalette':
+        cyclePalette(1)
+        break
+      case 'prevPalette':
+        cyclePalette(-1)
+        break
+    }
+  }
+
+  const midiController = useMidiController({
+    bindings: studio.midiBindings,
+    onBindingsChange: (bindings) => setStudio((state) => ({ ...state, midiBindings: bindings })),
+    onControl: handleMidiControl,
+    onTrigger: handleMidiTrigger,
+  })
 
   // ---------------------------------------------------------------- history
   const serialize = (snap: StudioSnapshot) => JSON.stringify(snap)
@@ -612,6 +1235,7 @@ export default function App() {
   }, [studio])
 
   const applySnapshot = (snapshot: StudioSnapshot, resetClockFlag: boolean) => {
+    cancelTransition()
     applyingHistoryRef.current = true
     setStudio({ ...snapshot, audio: { ...snapshot.audio, enabled: false } })
     if (resetClockFlag) resetClock()
@@ -841,20 +1465,30 @@ export default function App() {
       setRecElapsed((performance.now() - started) / 1000)
     }, 200)
     try {
-      recorderRef.current.start(recordCanvas, size.width, size.height, { ...settings, mime: supportedMime }, (result) => {
-        recordingRef.current = false
-        window.clearTimeout(stopWatchdogTimer.current)
-        window.clearInterval(recTimer.current)
-        setRecElapsed(result.seconds)
-        setRecState('idle')
-        setLastRecording((previous) => {
-          if (previous) URL.revokeObjectURL(previous.url)
-          return result
-        })
-        lastRecordingUrlRef.current = result.url
-        restorePreviewSize()
-        notify(`Recording ready · ${formatBytes(result.blob.size)}`)
-      })
+      const audioStream = settings.captureAudio
+        ? audioRef.current?.getRecordingStream(settings.audioOffsetMs) ?? null
+        : null
+      recorderRef.current.start(
+        recordCanvas,
+        size.width,
+        size.height,
+        { ...settings, mime: supportedMime },
+        (result) => {
+          recordingRef.current = false
+          window.clearTimeout(stopWatchdogTimer.current)
+          window.clearInterval(recTimer.current)
+          setRecElapsed(result.seconds)
+          setRecState('idle')
+          setLastRecording((previous) => {
+            if (previous) URL.revokeObjectURL(previous.url)
+            return result
+          })
+          lastRecordingUrlRef.current = result.url
+          restorePreviewSize()
+          notify(`Recording ready · ${formatBytes(result.blob.size)}${audioStream ? ' · audio embedded' : ''}`)
+        },
+        audioStream,
+      )
       setRecState('recording')
       if (settings.duration > 0) {
         window.clearTimeout(autoStopTimer.current)
@@ -978,30 +1612,44 @@ export default function App() {
     else void document.exitFullscreen?.()
   }
 
-  const actionsRef = useRef({
-    undo,
-    redo,
-    randomize,
-    mutate,
-    fullscreen,
-    screenshot,
-    toggleTimeline: () => setTimelineOpen((v) => !v),
-    toggleAnimate: () =>
-      setStudio((state) => ({ ...state, timeline: { ...state.timeline, animate: !state.timeline.animate } })),
-    toggleRunning: () => setRunning((v) => !v),
-  })
-  actionsRef.current = {
-    undo,
-    redo,
-    randomize,
-    mutate,
-    fullscreen,
-    screenshot,
-    toggleTimeline: () => setTimelineOpen((v) => !v),
-    toggleAnimate: () =>
-      setStudio((state) => ({ ...state, timeline: { ...state.timeline, animate: !state.timeline.animate } })),
-    toggleRunning: () => setRunning((v) => !v),
+  const selectEngineByNumber = (n: number) => {
+    const engine = ENGINES[n - 1]
+    if (engine) changeEngine(engine.id)
   }
+
+  const selectPresetByNumber = (n: number) => {
+    const preset = PRESETS[n - 1]
+    if (preset) loadPreset(preset.id)
+  }
+
+  const fadeOtherDeck = () => fadeDeck(studioRef.current.deck.mix >= 0.5 ? 'a' : 'b')
+
+  const baseActions = {
+    undo,
+    redo,
+    randomize,
+    mutate,
+    fullscreen,
+    screenshot,
+    toggleTimeline: () => setTimelineOpen((v) => !v),
+    toggleAnimate: () =>
+      setStudio((state) => ({ ...state, timeline: { ...state.timeline, animate: !state.timeline.animate } })),
+    toggleRunning: () => setRunning((v) => !v),
+    toggleShowMode,
+    toggleBlackout,
+    toggleFreeze,
+    toggleOutput,
+    toggleAudioAuto,
+    fadeOtherDeck,
+    selectEngine: selectEngineByNumber,
+    selectPreset: selectPresetByNumber,
+    escape: () => {
+      if (showModeRef.current) toggleShowMode()
+      setHelpOpen(false)
+    },
+  }
+  const actionsRef = useRef(baseActions)
+  actionsRef.current = baseActions
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1024,7 +1672,18 @@ export default function App() {
         actionsRef.current.redo()
         return
       }
+      if (event.key === 'Escape') {
+        actionsRef.current.escape()
+        return
+      }
       if (typing) return
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(event.code)
+      if (digit) {
+        const n = Number(digit[1])
+        if (event.shiftKey) actionsRef.current.selectPreset(n)
+        else if (n <= 6) actionsRef.current.selectEngine(n)
+        return
+      }
       const key = event.key.toLowerCase()
       if (event.code === 'Space') {
         event.preventDefault()
@@ -1041,6 +1700,18 @@ export default function App() {
         actionsRef.current.toggleAnimate()
       } else if (key === 'p') {
         actionsRef.current.screenshot()
+      } else if (key === 'h') {
+        actionsRef.current.toggleShowMode()
+      } else if (key === 'b') {
+        actionsRef.current.toggleBlackout()
+      } else if (key === 'g') {
+        actionsRef.current.toggleFreeze()
+      } else if (key === 'd') {
+        actionsRef.current.fadeOtherDeck()
+      } else if (key === 'o') {
+        actionsRef.current.toggleOutput()
+      } else if (key === 'u') {
+        actionsRef.current.toggleAudioAuto()
       }
     }
     window.addEventListener('keydown', onKey)
@@ -1054,6 +1725,8 @@ export default function App() {
       window.clearTimeout(autoStopTimer.current)
       recorderRef.current?.dispose()
       audioRef.current?.dispose()
+      outputWindowRef.current?.dispose()
+      outputWindowRef.current = null
       if (lastRecordingUrlRef.current) URL.revokeObjectURL(lastRecordingUrlRef.current)
     }
   }, [])
@@ -1067,7 +1740,7 @@ export default function App() {
   const presetName = PRESETS.find((p) => p.id === presetId)?.name ?? 'Custom experiment'
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${showMode ? 'show-mode' : ''}`}>
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark"><Activity size={18} /></div>
@@ -1086,6 +1759,7 @@ export default function App() {
         <div className="top-actions">
           <button className="icon-btn" title="Undo (⌘Z)" onClick={undo} disabled={!canUndo}><Undo2 size={16} /></button>
           <button className="icon-btn" title="Redo (⇧⌘Z)" onClick={redo} disabled={!canRedo}><Redo2 size={16} /></button>
+          <button className={`icon-btn ${showMode ? 'accent' : ''}`} title="Show mode (H)" onClick={toggleShowMode}><MonitorPlay size={16} /></button>
           <button className="icon-btn" title="Shortcuts & about" onClick={() => setHelpOpen(true)}><CircleHelp size={16} /></button>
           <button className="icon-btn" title="Fullscreen canvas (F)" onClick={fullscreen}><Expand size={16} /></button>
           <button className="icon-btn" title="Export PNG still (P)" onClick={screenshot} disabled={!engineReady}><Camera size={16} /></button>
@@ -1104,6 +1778,25 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {!gl.supported && !glNoticeDismissed && (
+        <div className="app-banner warning">
+          <MonitorPlay size={14} />
+          <span>
+            <strong>WebGL2 unavailable</strong> — {gl.reason || 'this browser cannot create WebGL2 float render targets'}.
+            GPU engines fall back to the CPU Particles engine; Cells is also CPU.
+          </span>
+          <button className="mini-btn" onClick={() => setGlNoticeDismissed(true)}><X size={11} /> Dismiss</button>
+        </div>
+      )}
+      {audioReloadNote && (
+        <div className="app-banner info">
+          <Music size={14} />
+          <span>{audioReloadNote}</span>
+          <button className="mini-btn" onClick={() => { setShowMode(false); setTab('fx') }}>Open FX audio</button>
+          <button className="mini-btn" onClick={() => setAudioReloadNote('')} title="Dismiss"><X size={11} /></button>
+        </div>
+      )}
 
       <div className={`workspace ${timelineOpen ? 'with-timeline' : ''}`}>
         <LeftPanel
@@ -1235,6 +1928,7 @@ export default function App() {
           <div className="tabs">
             <button className={tab === 'controls' ? 'active' : ''} onClick={() => setTab('controls')}><SlidersHorizontal size={13} /> Controls</button>
             <button className={tab === 'fx' ? 'active' : ''} onClick={() => setTab('fx')}><Sparkles size={13} /> FX</button>
+            <button className={tab === 'show' ? 'active' : ''} onClick={() => setTab('show')}><Zap size={13} /> Show</button>
             <button className={tab === 'capture' ? 'active' : ''} onClick={() => setTab('capture')}><Video size={13} /> Capture</button>
           </div>
           <div className="right-scroll">
@@ -1265,8 +1959,42 @@ export default function App() {
                 onAudioChange={changeAudio}
                 onMic={startMic}
                 onFile={startAudioFile}
+                onSystem={startSystemAudio}
                 onStopAudio={stopAudio}
                 onResetPost={() => setStudio((s) => ({ ...s, post: { ...DEFAULT_POST } }))}
+              />
+            )}
+            {tab === 'show' && (
+              <ShowPanel
+                studio={studio}
+                levels={audioLevels}
+                running={running}
+                blackout={blackout}
+                freeze={freeze}
+                showMode={showMode}
+                outputOpen={outputOpen}
+                transitioning={transitioning}
+                transitionTarget={transitionTarget}
+                transitionProgress={transitionProgress}
+                installAvailable={installAvailable}
+                onUpdateShow={updateShow}
+                onCaptureDeck={captureDeck}
+                onLoadDeck={loadDeck}
+                onFadeDeck={fadeDeck}
+                onDeckSettings={updateDeck}
+                onAudioChange={changeAudio}
+                onEngineDrive={changeEngineDrive}
+                onTapTempo={handleTapTempo}
+                onToggleShowMode={toggleShowMode}
+                onToggleBlackout={toggleBlackout}
+                onToggleFreeze={toggleFreeze}
+                onToggleOutput={toggleOutput}
+                onInstall={installApp}
+                onNextScene={() => playQueuedScene(1)}
+                onPrevScene={() => playQueuedScene(-1)}
+                onResetQueue={resetQueue}
+                midiController={midiController}
+                onMidiBindingsChange={(bindings) => setStudio((state) => ({ ...state, midiBindings: bindings }))}
               />
             )}
             {tab === 'capture' && (
@@ -1294,11 +2022,123 @@ export default function App() {
                 onHelp={() => setHelpOpen(true)}
                 recordingSupported={recordingSupported}
                 canCapture={engineReady}
+                audioActive={audioLevels.active}
+                audioFileName={studio.audio.fileName}
+                initialAudioNote={
+                  initialSourceRef.current === 'share' && !audioLevels.active
+                    ? 'Shared links carry visuals, not audio. Load your own track in FX → Audio file to replay your show with sound.'
+                    : audioReloadNote
+                }
               />
             )}
           </div>
         </aside>
       </div>
+
+      {showMode && (
+        <div className="show-hud">
+          <div className="show-hud-top">
+            <div className="show-hud-status">
+              <span className={`live-dot ${running && !freeze ? '' : 'paused'}`} />
+              <div className="show-hud-title">
+                <strong>{meta.name}</strong>
+                <span className="mono">{presetName} · SEED {studio.seed}</span>
+              </div>
+              <div className="show-hud-tempo mono">
+                <span>{audioLevels.tempoLocked ? `${audioLevels.bpm.toFixed(1)} BPM` : studio.audio.manualBpm > 0 ? `${studio.audio.manualBpm.toFixed(1)} BPM` : 'WAITING FOR BEAT'}</span>
+                {audioLevels.active && audioLevels.tempoLocked && (
+                  <>
+                    <span>BAR {audioLevels.barCount + 1} · BEAT {(audioLevels.beatCount % 4) + 1}/4</span>
+                    <i
+                      className="show-beat-pulse"
+                      style={{
+                        transform: `scale(${0.7 + audioLevels.beatPulse * 0.7})`,
+                        opacity: 0.35 + audioLevels.beatPulse * 0.65,
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+              {blackout && <span className="show-hud-flag danger">BLACKOUT</span>}
+              {freeze && <span className="show-hud-flag">FROZEN</span>}
+              {transitioning && <span className="show-hud-flag accent">FADE {Math.round(transitionProgress * 100)}%</span>}
+            </div>
+            <div className="show-hud-actions">
+              <button className={blackout ? 'danger' : ''} onClick={toggleBlackout} title="Blackout (B)">
+                <Square size={15} /> Blackout
+              </button>
+              <button className={freeze ? 'active' : ''} onClick={toggleFreeze} title="Freeze (G)">
+                <RefreshCw size={15} /> Freeze
+              </button>
+              <button className={outputOpen ? 'active' : ''} onClick={toggleOutput} title="Output window (O)">
+                <MonitorPlay size={15} /> Output
+              </button>
+              <button onClick={() => setShowMode(false)} title="Exit show mode (Esc)">
+                <X size={15} /> Exit
+              </button>
+            </div>
+          </div>
+
+          <div className="show-hud-bottom">
+            <div className="show-deck-row">
+              {(['a', 'b'] as const).map((side) => {
+                const scene = studio.deck[side]
+                const activeSide = side === 'a' ? studio.deck.mix < 0.5 : studio.deck.mix >= 0.5
+                return (
+                  <div className={`show-deck ${side} ${activeSide ? 'active' : ''}`} key={side}>
+                    <button className="show-deck-load" onClick={() => loadDeck(side)} title={`Load deck ${side.toUpperCase()}`}>
+                      <span className="mono">DECK {side.toUpperCase()}</span>
+                      <strong>{sceneTitle(scene)}</strong>
+                      <small className="mono">SEED {scene.seed}</small>
+                    </button>
+                    <button
+                      className="show-deck-fade"
+                      onClick={() => fadeDeck(side)}
+                      disabled={transitioning}
+                      title={`Fade to deck ${side.toUpperCase()}`}
+                    >
+                      <ArrowLeftRight size={15} /> Fade
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="show-hud-pads">
+              {PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  className={`show-pad ${presetId === preset.id ? 'active' : ''}`}
+                  onClick={() => loadPreset(preset.id)}
+                  title={preset.name}
+                >
+                  <span>{ENGINE_MAP[preset.engineId].shortName}</span>
+                  <strong>{preset.name}</strong>
+                </button>
+              ))}
+            </div>
+
+            <div className="show-hud-tools">
+              <button onClick={randomize} title="Randomize (R)">
+                <Shuffle size={16} /><span>Randomize</span>
+              </button>
+              <button onClick={mutate} title="Mutate (M)">
+                <WandSparkles size={16} /><span>Mutate</span>
+              </button>
+              <button onClick={() => cyclePalette(1)} title="Next palette">
+                <Sparkles size={16} /><span>Palette</span>
+              </button>
+              <button onClick={() => playQueuedScene(1)} title="Next queued scene">
+                <Play size={16} /><span>Next scene</span>
+              </button>
+              <button onClick={() => setRunning((v) => !v)} title="Play / pause (Space)">
+                {running ? <Pause size={16} /> : <Play size={16} />}
+                <span>{running ? 'Pause' : 'Play'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <TimelinePanel
         open={timelineOpen}
@@ -1317,9 +2157,9 @@ export default function App() {
       <footer className="footer mono">
         <span className="footer-left"><span className={`live-dot ${running ? '' : 'paused'}`} /> LOCAL RENDERING · NO CLOUD</span>
         <span className="footer-center">
-          SPACE play · R randomize · M mutate · P still · T timeline · A animate · F fullscreen
+          SPACE play · R randomize · M mutate · P still · H show · B blackout · G freeze · D fade A↔B · O output · U audio auto
         </span>
-        <span className="footer-right">v0.2 · GPU SIMULATIONS · {studio.engineId === 'cells' || studio.engineId === 'particles' ? 'CPU HYBRID' : 'WEBGL2'}</span>
+        <span className="footer-right">v0.3 · LIVE SHOW · GPU/CPU · PWA</span>
       </footer>
 
       {helpOpen && (
@@ -1327,7 +2167,7 @@ export default function App() {
           <div className="help-modal" onClick={(e) => e.stopPropagation()}>
             <div className="help-head">
               <div>
-                <span className="eyebrow mono">GENERATIVE ART STUDIO / 0.2</span>
+                <span className="eyebrow mono">GENERATIVE ART STUDIO / 0.3</span>
                 <h2>An artistic laboratory, not a filter.</h2>
               </div>
               <button className="icon-btn" onClick={() => setHelpOpen(false)}><X size={16} /></button>
@@ -1355,8 +2195,10 @@ export default function App() {
                   <li>Click the <b>diamond</b> beside a parameter to keyframe it at the playhead.</li>
                   <li>Enable <b>Animate + Loop</b> for seamless loops on loop-safe engines.</li>
                   <li>Record video, export a PNG still or render a deterministic PNG sequence ZIP.</li>
-                  <li>Use <b>Save JSON</b> or <b>Copy link</b> to reproduce a seed and parameter set.</li>
-                  <li>Audio reactivity uses the mic or a local file; audio is never recorded.</li>
+                  <li>Use <b>Save JSON</b> or <b>Copy link</b> to reproduce a seed and parameter set. Links carry visuals, not music files — reload your track after opening one.</li>
+                  <li>Audio reactivity uses the mic, a local file or Chrome/Edge system/tab audio; recordings can embed the live audio tap with a sync offset.</li>
+                  <li><b>Show mode</b> hides every panel for performance. The <b>Show</b> tab adds the A/B deck crossfade, scene queue, tempo quantisation, MIDI Learn, blackout/freeze and second-screen output. Your show is autosaved locally.</li>
+                  <li>A PWA install button appears when the browser offers it. Offline support registers in production builds.</li>
                 </ul>
               </div>
             </div>
@@ -1368,7 +2210,16 @@ export default function App() {
               <span><kbd>T</kbd> timeline</span>
               <span><kbd>A</kbd> animate</span>
               <span><kbd>F</kbd> fullscreen</span>
-              <span><kbd>⌘Z</kbd> undo</span>
+              <span><kbd>H</kbd> show mode</span>
+              <span><kbd>B</kbd> blackout</span>
+              <span><kbd>G</kbd> freeze</span>
+              <span><kbd>D</kbd> fade A↔B</span>
+              <span><kbd>O</kbd> output window</span>
+              <span><kbd>U</kbd> audio auto on/off</span>
+              <span><kbd>1–6</kbd> switch engine</span>
+              <span><kbd>⇧1–9</kbd> recall preset</span>
+              <span><kbd>Esc</kbd> exit show / close</span>
+              <span><kbd>⌘Z</kbd> undo · <kbd>⇧⌘Z</kbd> redo</span>
             </div>
             <button className="btn primary" onClick={() => setHelpOpen(false)}>Back to the studio</button>
           </div>
@@ -1378,6 +2229,14 @@ export default function App() {
       {toast && <div className={`toast ${toast.kind}`}>{toast.message}</div>}
     </div>
   )
+}
+
+function sceneTitle(scene: SceneState): string {
+  const preset = PRESETS.find(
+    (p) => p.engineId === scene.engineId && p.seed === scene.seed && p.paletteId === scene.paletteId,
+  )
+  if (preset) return preset.name
+  return `${ENGINE_MAP[scene.engineId].shortName} · ${scene.paletteId}`
 }
 
 function latestHint(engineId: EngineId): string {

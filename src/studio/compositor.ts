@@ -1,4 +1,18 @@
-import type { PostParams } from './types'
+import type { AudioLevels, PostParams } from './types'
+
+// Audio-reactive post FX tuning. Audio only boosts beyond these when post FX
+// sliders are non-zero; the zero-floor terms keep bass/treble visible even
+// when the manual sliders sit at 0.
+const AUDIO_BLOOM_BASS_BOOST = 0.35
+const AUDIO_BLOOM_ZERO_BOOST = 0.25
+const AUDIO_BLOOM_MAX = 1.75
+const AUDIO_CHROMATIC_TREBLE_BOOST = 0.22
+const AUDIO_CHROMATIC_ZERO_BOOST = 0.08
+const AUDIO_CHROMATIC_MAX = 1
+
+type CropRect = { sx: number; sy: number; sw: number; sh: number }
+
+const clamp01 = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0)
 
 /** Composites any engine surface into the visible/capture canvas with shared post FX. */
 export class Compositor {
@@ -7,6 +21,8 @@ export class Compositor {
   private scanCanvas = document.createElement('canvas')
   private grainPattern: CanvasPattern | null = null
   private scanPattern: CanvasPattern | null = null
+  /** Lazily allocated scratch surface used only while A/B crossfading. */
+  private crossCanvas: HTMLCanvasElement | null = null
 
   constructor() {
     this.buildGrain()
@@ -42,26 +58,8 @@ export class Compositor {
     this.scanPattern = ctx.createPattern(this.scanCanvas, 'repeat')
   }
 
-  draw(
-    ctx: CanvasRenderingContext2D,
-    source: HTMLCanvasElement,
-    width: number,
-    height: number,
-    post: PostParams,
-    pixelated = false,
-  ): void {
-    const w = Math.max(2, Math.round(width))
-    const h = Math.max(2, Math.round(height))
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.globalCompositeOperation = 'source-over'
-    ctx.globalAlpha = 1
-    ctx.filter = 'none'
-    ctx.fillStyle = '#000'
-    ctx.fillRect(0, 0, w, h)
-    ctx.imageSmoothingEnabled = !pixelated
-    ctx.imageSmoothingQuality = 'high'
-
-    // Center-crop the engine surface to the target aspect instead of stretching it.
+  /** Center-crop rect that fits a source surface to the target aspect without stretching. */
+  private cropRect(source: HTMLCanvasElement, w: number, h: number): CropRect {
     const sourceW = Math.max(1, source.width)
     const sourceH = Math.max(1, source.height)
     const targetAspect = w / h
@@ -77,28 +75,87 @@ export class Compositor {
       sh = sourceW / targetAspect
       sy = (sourceH - sh) / 2
     }
+    return { sx, sy, sw, sh }
+  }
+
+  /** Clear destination state, paint black, and configure smoothing for the frame. */
+  private prepareDestination(ctx: CanvasRenderingContext2D, w: number, h: number, pixelated: boolean): void {
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = 1
+    ctx.filter = 'none'
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, w, h)
+    ctx.imageSmoothingEnabled = !pixelated
+    ctx.imageSmoothingQuality = 'high'
+  }
+
+  /** Draw one source (already center-cropped) onto ctx at the current alpha/filter state. */
+  private drawCropped(
+    ctx: CanvasRenderingContext2D,
+    source: HTMLCanvasElement,
+    crop: CropRect,
+    w: number,
+    h: number,
+    alpha = 1,
+  ): void {
+    ctx.globalAlpha = alpha
+    ctx.drawImage(source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w, h)
+  }
+
+  /**
+   * Apply base draw + chromatic split + bloom + vignette + grain + scanlines.
+   * `base`/`crop` describe the image that chromatic and bloom layers sample.
+   */
+  private renderWithPost(
+    ctx: CanvasRenderingContext2D,
+    base: HTMLCanvasElement,
+    crop: CropRect,
+    w: number,
+    h: number,
+    post: PostParams,
+    audio: AudioLevels | null,
+  ): void {
+    const audioActive = audio != null && audio.active === true
+    const bass = audio && audio.active ? clamp01(audio.bass) : 0
+    const treble = audio && audio.active ? clamp01(audio.treble) : 0
+
+    const effectiveBloom = audioActive
+      ? Math.min(
+          AUDIO_BLOOM_MAX,
+          post.bloom + bass * (AUDIO_BLOOM_BASS_BOOST + (post.bloom <= 0.01 ? AUDIO_BLOOM_ZERO_BOOST : 0)),
+        )
+      : post.bloom
+    const effectiveChromatic = audioActive
+      ? Math.min(
+          AUDIO_CHROMATIC_MAX,
+          post.chromatic +
+            treble * (AUDIO_CHROMATIC_TREBLE_BOOST + (post.chromatic <= 0.01 ? AUDIO_CHROMATIC_ZERO_BOOST : 0)),
+        )
+      : post.chromatic
 
     const filters: string[] = []
     if (Math.abs((post.brightness ?? 1) - 1) > 0.001) filters.push(`brightness(${post.brightness})`)
     if (Math.abs((post.contrast ?? 1) - 1) > 0.001) filters.push(`contrast(${post.contrast})`)
     if (filters.length) ctx.filter = filters.join(' ')
 
-    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, w, h)
+    ctx.globalCompositeOperation = 'source-over'
+    this.drawCropped(ctx, base, crop, w, h, 1)
 
-    if (post.chromatic > 0.01) {
-      const off = 1.5 + post.chromatic * 10
+    if (effectiveChromatic > 0.01) {
+      const off = 1.5 + effectiveChromatic * 10
       ctx.globalCompositeOperation = 'screen'
-      ctx.globalAlpha = Math.min(0.6, post.chromatic * 0.55)
+      ctx.globalAlpha = Math.min(0.6, effectiveChromatic * 0.55)
       ctx.filter = `${filters.join(' ')} hue-rotate(80deg) saturate(2.4)`.trim()
-      ctx.drawImage(source, sx, sy, sw, sh, -off, 0, w, h)
+      ctx.drawImage(base, crop.sx, crop.sy, crop.sw, crop.sh, -off, 0, w, h)
       ctx.filter = `${filters.join(' ')} hue-rotate(-70deg) saturate(2.4)`.trim()
-      ctx.drawImage(source, sx, sy, sw, sh, off, 0, w, h)
+      ctx.drawImage(base, crop.sx, crop.sy, crop.sw, crop.sh, off, 0, w, h)
       ctx.globalAlpha = 1
       ctx.filter = 'none'
       ctx.globalCompositeOperation = 'source-over'
     }
 
-    if (post.bloom > 0.01) {
+    if (effectiveBloom > 0.01) {
       const bw = Math.max(2, Math.round(w / 4))
       const bh = Math.max(2, Math.round(h / 4))
       if (this.bloomCanvas.width !== bw || this.bloomCanvas.height !== bh) {
@@ -109,11 +166,11 @@ export class Compositor {
       if (bctx) {
         bctx.setTransform(1, 0, 0, 1, 0, 0)
         bctx.clearRect(0, 0, bw, bh)
-        bctx.filter = `blur(${2 + post.bloom * 10}px) brightness(1.35) saturate(1.2)`
-        bctx.drawImage(source, sx, sy, sw, sh, 0, 0, bw, bh)
+        bctx.filter = `blur(${2 + effectiveBloom * 10}px) brightness(1.35) saturate(1.2)`
+        bctx.drawImage(base, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, bw, bh)
         bctx.filter = 'none'
         ctx.globalCompositeOperation = 'lighter'
-        ctx.globalAlpha = Math.min(0.95, post.bloom * 1.25)
+        ctx.globalAlpha = Math.min(0.95, effectiveBloom * 1.25)
         ctx.drawImage(this.bloomCanvas, 0, 0, w, h)
         ctx.globalAlpha = 1
         ctx.globalCompositeOperation = 'source-over'
@@ -149,5 +206,84 @@ export class Compositor {
     ctx.filter = 'none'
     ctx.globalAlpha = 1
     ctx.globalCompositeOperation = 'source-over'
+  }
+
+  private drawSingle(
+    ctx: CanvasRenderingContext2D,
+    source: HTMLCanvasElement,
+    width: number,
+    height: number,
+    post: PostParams,
+    pixelated: boolean,
+    audio: AudioLevels | null,
+  ): void {
+    const w = Math.max(2, Math.round(width))
+    const h = Math.max(2, Math.round(height))
+    this.prepareDestination(ctx, w, h, pixelated)
+    this.renderWithPost(ctx, source, this.cropRect(source, w, h), w, h, post, audio)
+  }
+
+  draw(
+    ctx: CanvasRenderingContext2D,
+    source: HTMLCanvasElement,
+    width: number,
+    height: number,
+    post: PostParams,
+    pixelated = false,
+    audio: AudioLevels | null = null,
+  ): void {
+    this.drawSingle(ctx, source, width, height, post, pixelated, audio)
+  }
+
+  /**
+   * Cross-dissolve deck A → deck B (`mix` 0..1, smoothstep eased) with the same
+   * center-crop fill and post FX pipeline as `draw`.
+   */
+  drawCrossfade(
+    ctx: CanvasRenderingContext2D,
+    sourceA: HTMLCanvasElement,
+    sourceB: HTMLCanvasElement,
+    mix: number,
+    width: number,
+    height: number,
+    post: PostParams,
+    pixelated = false,
+    audio: AudioLevels | null = null,
+  ): void {
+    const t = clamp01(mix)
+    if (t <= 0) {
+      this.drawSingle(ctx, sourceA, width, height, post, pixelated, audio)
+      return
+    }
+    if (t >= 1) {
+      this.drawSingle(ctx, sourceB, width, height, post, pixelated, audio)
+      return
+    }
+
+    const w = Math.max(2, Math.round(width))
+    const h = Math.max(2, Math.round(height))
+    const eased = t * t * (3 - 2 * t)
+
+    if (!this.crossCanvas) this.crossCanvas = document.createElement('canvas')
+    const cross = this.crossCanvas
+    if (cross.width !== w || cross.height !== h) {
+      cross.width = w
+      cross.height = h
+    }
+    const cctx = cross.getContext('2d')
+    if (!cctx) {
+      this.drawSingle(ctx, sourceA, width, height, post, pixelated, audio)
+      return
+    }
+
+    this.prepareDestination(cctx, w, h, pixelated)
+    this.drawCropped(cctx, sourceA, this.cropRect(sourceA, w, h), w, h, 1)
+    cctx.imageSmoothingEnabled = !pixelated
+    cctx.imageSmoothingQuality = 'high'
+    this.drawCropped(cctx, sourceB, this.cropRect(sourceB, w, h), w, h, eased)
+    cctx.globalAlpha = 1
+
+    this.prepareDestination(ctx, w, h, pixelated)
+    this.renderWithPost(ctx, cross, { sx: 0, sy: 0, sw: w, sh: h }, w, h, post, audio)
   }
 }
