@@ -4,6 +4,11 @@ _Last updated: 2026-12-25_
 
 This file is the working memory for the project: architecture, conventions, commands, invariants, and feature status. Keep it current when behaviour changes.
 
+## Git workflow policy
+
+- **Always create a new branch for feature work, push that branch, and open a PR for approval.** Do not push directly to `main`.
+- If work was already pushed to `main`, rewind `main` to the baseline commit (force-push is allowed only when no other commits are on it) and move the feature work to the branch; then open the PR. The PR targets `main`.
+
 ## What this is
 
 A browser-based generative art studio / live VJ visualizer (React 18 + TypeScript + Vite, no backend). Six generative engines share a dark minimalist laboratory UI with controls, palettes, timeline, post FX, audio reactivity, show/deck controls, MIDI, and local image/video/PNG-sequence export.
