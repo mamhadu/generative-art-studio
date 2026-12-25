@@ -4,7 +4,7 @@ A browser-based generative art laboratory. Six independent engines — two of th
 GPU simulations — share one render pipeline, one timeline and one capture studio.
 Everything runs locally in the browser: no backend, accounts, API keys or cloud rendering.
 
-**Version 0.2.0** · React 18 + TypeScript + Vite · WebGL2
+**Version 0.3.0** · React 18 + TypeScript + Vite · WebGL2 · Live‑performance VJ suite
 
 ## Live demo
 
@@ -15,6 +15,16 @@ installation required:
 
 The site is rebuilt and redeployed automatically on every push to `main`
 (see `.github/workflows/deploy.yml`).
+
+## New in 0.3 — Live‑performance VJ suite
+
+- **Performance / Show mode** (`H`): hides every panel, full‑canvas stage, big touch‑friendly scene pads; `Esc` exits.
+- **A/B scene deck** (`D`): crossfade between two captured scenes; capture/load deck cards and scene queue.
+- **Beat & tempo**: automatic BPM detection (60–200), beat phase/bar counter, tap tempo, manual BPM override, latency offset; palette/scene changes land on bar lines.
+- **Audio polish**: system/tab audio capture (Chrome/Edge), recording embeds live audio with a dry/wet sync offset, bass→bloom and treble→chromatic post‑FX, per‑engine auto‑drive + master intensity.
+- **Web MIDI**: Learn flow maps CC knobs/faders and pads to any param, setting, action or preset; optional autoOverride turns a mapped parameter's Auto off when moved.
+- **Robustness**: offline‑capable PWA with install button, WebGL2 detection with clear warning + CPU fallback, autosave/restore, share links carry visuals/params but **not** audio files — load your own track after opening a shared link.
+- Expanded keyboard shortcuts: `B` blackout, `G` freeze, `O` output window (second monitor), `U` toggle audio auto‑adjust, `1–6` engines, `Shift+1–9` presets.
 
 ## Requirements
 
@@ -56,12 +66,13 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
 - **Left** — engine picker and per-engine presets.
 - **Center** — canvas stage. Drag to paint, seed, stir or pan depending on the engine;
   wheel zooms on fractals and noise.
-- **Right** — three tabs:
+- **Right** — four tabs:
   - **Controls** — live parameters grouped by section, palette library, randomization.
-  - **FX** — bloom, grain, vignette, chromatic aberration, scanlines, contrast, brightness.
+  - **FX** — bloom, grain, vignette, chromatic aberration, scanlines, contrast, brightness; audio source controls + tempo readout.
+  - **Show** — master intensity, per‑engine auto‑drive, BPM/beat readout + tap tempo, A/B deck capture/load/fade, scene‑queue editor, MIDI panel, install button.
   - **Capture** — recording settings, stills, frame sequences, project save/load/share.
 - **Bottom** — timeline with keyframe tracks and transport.
-- **Top** — undo/redo, randomize, mutate, palette shift, fullscreen, PNG still.
+- **Top** — undo/redo, randomize, mutate, palette shift, fullscreen, PNG still, **Show mode (H)**, **Output window (O)**.
 
 ## Interaction
 
@@ -73,6 +84,8 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
 - Undo/redo covers parameter, palette, engine and timeline changes.
 - Keyboard: `Space` play/pause, `R` randomize, `M` mutate, `P` PNG still, `T` timeline,
   `A` animate, `F` fullscreen, `Cmd/Ctrl+Z` undo, `Shift+Cmd/Ctrl+Z` redo.
+- Live‑performance keys: `H` show mode, `B` blackout, `G` freeze, `D` fade A↔B, `O` output
+  window, `U` toggle audio auto‑adjust, `1–6` engines, `Shift+1–9` presets, `Esc` exit show mode.
 
 ## Timeline
 
@@ -93,6 +106,12 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
   `MediaRecorder` (Chrome/Edge/Safari); browsers without an MP4 encoder out of
   the box (e.g. Firefox on Linux) fall back to WebM (VP9/VP8). Auto-stop ends
   the take.
+- **Recording with embedded audio** — enable “Record show audio” to mix the
+  live system/file/mic audio (tapped straight from the analyser) with the
+  canvas video per MIME candidate. An audio sync offset (0–2000 ms) delays
+  the audio track in the recording to align it with the video. Deterministic
+  PNG still / PNG sequence exports always stay video‑only (null audio passed
+  to the compositor).
 - **PNG sequence** — deterministic frame-by-frame render at a fixed `1/fps` step,
   packaged as a dependency-free store-only ZIP. Frame caps protect against oversized
   exports (600 frames at 720p, 360 at 1080p, 180 at 1440p, 90 at 4K).
