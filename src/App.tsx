@@ -1746,7 +1746,7 @@ export default function App() {
           <div className="brand-mark"><Activity size={18} /></div>
           <div className="brand-text">
             <strong>GENERATIVE</strong>
-            <span>ART STUDIO <i>0.2</i></span>
+            <span>ART STUDIO <i>0.3</i></span>
           </div>
         </div>
         <div className="top-center">
