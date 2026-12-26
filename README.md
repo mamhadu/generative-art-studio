@@ -66,11 +66,12 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
 - **Left** — engine picker and per-engine presets.
 - **Center** — canvas stage. Drag to paint, seed, stir or pan depending on the engine;
   wheel zooms on fractals and noise.
-- **Right** — four tabs:
+- **Right** — five tabs:
   - **Controls** — live parameters grouped by section, palette library, randomization.
   - **FX** — bloom, grain, vignette, chromatic aberration, scanlines, contrast, brightness; audio source controls + tempo readout.
   - **Show** — master intensity, per‑engine auto‑drive, BPM/beat readout + tap tempo, A/B deck capture/load/fade, scene‑queue editor, MIDI panel, install button.
   - **Capture** — recording settings, stills, frame sequences, project save/load/share.
+  - **Learn** — quick start guide, engine overview, live‑performance feature list and shortcuts; opens the Help modal.
 - **Bottom** — timeline with keyframe tracks and transport.
 - **Top** — undo/redo, randomize, mutate, palette shift, fullscreen, PNG still, **Show mode (H)**, **Output window (O)**.
 
@@ -85,7 +86,7 @@ natively at the capture resolution; CPU engines are upscaled by the compositor.
 - Keyboard: `Space` play/pause, `R` randomize, `M` mutate, `P` PNG still, `T` timeline,
   `A` animate, `F` fullscreen, `Cmd/Ctrl+Z` undo, `Shift+Cmd/Ctrl+Z` redo.
 - Live‑performance keys: `H` show mode, `B` blackout, `G` freeze, `D` fade A↔B, `O` output
-  window, `U` toggle audio auto‑adjust, `1–6` engines, `Shift+1–9` presets, `Esc` exit show mode.
+  window, `U` toggle audio auto‑adjust, `L` learn tab, `1–6` engines, `Shift+1–9` presets, `Esc` exit show mode.
 
 ## Timeline
 
