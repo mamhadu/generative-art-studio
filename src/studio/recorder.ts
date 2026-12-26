@@ -281,6 +281,10 @@ export class CanvasRecorder {
   }
 
   stop(): void {
+    if (this.frameTimer !== null) {
+      window.clearInterval(this.frameTimer)
+      this.frameTimer = null
+    }
     if (this.recorder && this.recorder.state !== 'inactive') {
       this.recorder.stop()
     }

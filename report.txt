@@ -1,0 +1,10 @@
+1. dead code | App.tsx:115-117 | sleep and nextFrame functions defined but may not be used | These functions appear to be defined but not used in the visible portion of the file | Consider removing or verifying usage
+2. dead code | App.tsx:178-197 | Multiple refs initialized but some may be redundant | Many refs like stageRef, presentRef, etc. may be unnecessary | Review and remove unused refs
+3. performance | ShowPanel.tsx:119-120 | String creation in render loop | `bpm = levels.tempoLocked ? `${levels.bpm.toFixed(1)} BPM` : '— BPM'` creates new string on every render | Memoize or move calculation outside render
+4. performance | EffectsPanel.tsx:108 | Inline style creation in render loop | `<i style={{ width: `${Math.round(levels[band] * 100)}%` }} />` recreates style object on every render | Use CSS classes or memoized styles
+5. performance | TimelinePanel.tsx:108-115 | Inline style creation in render loop | `<input ... style={{ '--pct': `${pct}%` } as CSSProperties}` creates new style object | Use CSS classes or memoized styles
+6. performance | ui.tsx:118-126 | Inline style creation in render loop | RangeControl input style creation | Use CSS classes or memoized styles
+7. react correctness | ShowPanel.tsx:155 | Button missing type="button" attribute | Icon-only button without type="button" can cause form submission issues | Add type="button" to button
+8. react correctness | CapturePanel.tsx:227 | Button missing type="button" attribute | Start recording button without type="button" | Add type="button" to button
+9. react correctness | ShowPanel.tsx:155 | Icon-only button missing aria-label | Square button without aria-label reduces accessibility | Add aria-label to button
+10. react correctness | CapturePanel.tsx:227 | Button missing type="button" attribute | Start recording button without type="button" | Add type="button" to button

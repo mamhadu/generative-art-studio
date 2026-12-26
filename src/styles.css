@@ -901,7 +901,7 @@ input[type='range']:hover::-webkit-slider-thumb { box-shadow: 0 0 0 5px rgba(126
 .meter { display: flex; align-items: center; gap: 8px; }
 .meter > span:first-child { width: 38px; font-family: var(--mono); font-size: 8px; letter-spacing: 0.1em; color: var(--text-4); text-transform: uppercase; }
 .meter-track { flex: 1; height: 3px; border-radius: 2px; background: #1a2230; overflow: hidden; }
-.meter-track i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width 0.08s linear; }
+.meter-track i { display: block; height: 100%; width: var(--meter-width, 0%); background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width 0.08s linear; }
 .audio-disclaimer {
   display: flex;
   gap: 6px;

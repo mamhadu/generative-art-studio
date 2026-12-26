@@ -4,7 +4,7 @@ import type { EngineId, ParamMap, TimelineState } from '../studio/types'
 import { ENGINE_MAP } from '../studio/catalog'
 import { trackKey } from '../studio/defaults'
 import { addKeyframe, clearTrack, removeKeyframe } from '../studio/timeline'
-import { NumberField } from './ui'
+import { computePct, NumberField } from './ui'
 
 export function TimelinePanel({
   open,
@@ -41,7 +41,7 @@ export function TimelinePanel({
     .filter((key) => key.startsWith(`${engineId}.`) && !rows.some((r) => r.key === key))
     .map((key) => ({ def: { key: key.slice(key.indexOf('.') + 1), label: key.slice(key.indexOf('.') + 1) }, key, frames: timeline.tracks[key] ?? [] }))
   const allRows = [...rows, ...extraRows]
-  const pct = timeline.duration > 0 ? (playhead / timeline.duration) * 100 : 0
+  const pct = computePct(playhead, 0, timeline.duration)
 
   const setDuration = (duration: number) => {
     const tracks: TimelineState['tracks'] = {}

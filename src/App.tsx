@@ -162,7 +162,7 @@ export default function App() {
   const [audioBusy, setAudioBusy] = useState(false)
   const [audioError, setAudioError] = useState('')
   const [historyTick, setHistoryTick] = useState(0)
-  const [gl] = useState(() => detectWebGLSupport())
+  const gl = useMemo(() => detectWebGLSupport(), [])
   const [showMode, setShowMode] = useState(false)
   const [blackout, setBlackout] = useState(false)
   const [freeze, setFreeze] = useState(false)

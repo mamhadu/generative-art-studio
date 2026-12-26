@@ -51,18 +51,13 @@ export function useMidiController(options: MidiHookOptions): MidiController {
   const [activity, setActivity] = useState<MidiActivity | null>(null)
 
   // Latest props in refs so the long-lived Web MIDI listeners never read stale state.
+  // Refs are written in an effect (not during render) per React best practice.
   const bindingsRef = useRef(options.bindings)
-  bindingsRef.current = options.bindings
   const callbacksRef = useRef({
     onBindingsChange: options.onBindingsChange,
     onControl: options.onControl,
     onTrigger: options.onTrigger,
   })
-  callbacksRef.current = {
-    onBindingsChange: options.onBindingsChange,
-    onControl: options.onControl,
-    onTrigger: options.onTrigger,
-  }
 
   const accessRef = useRef<MIDIAccess | null>(null)
   const attachedRef = useRef<Set<MIDIInput>>(new Set())
@@ -71,7 +66,19 @@ export function useMidiController(options: MidiHookOptions): MidiController {
   const connectingRef = useRef(false)
   const attemptRef = useRef(0)
   const supportedRef = useRef(supported)
-  supportedRef.current = supported
+
+  useEffect(() => {
+    bindingsRef.current = options.bindings
+    callbacksRef.current = {
+      onBindingsChange: options.onBindingsChange,
+      onControl: options.onControl,
+      onTrigger: options.onTrigger,
+    }
+  })
+
+  useEffect(() => {
+    supportedRef.current = supported
+  }, [supported])
 
   const detachAll = useCallback(() => {
     attachedRef.current.forEach((input) => {

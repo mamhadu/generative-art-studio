@@ -2,33 +2,31 @@ import { useState, type CSSProperties, type ReactNode } from 'react'
 import { ChevronDown, Diamond } from 'lucide-react'
 import type { ParamDef } from '../studio/types'
 
+export const KEYFRAME_TOLERANCE = 0.04
+
 export function Section({
   title,
-  icon,
+  defaultOpen = false,
+  children = null,
   right,
-  children,
-  defaultOpen = true,
-  className = '',
+  icon,
 }: {
   title: string
-  icon?: ReactNode
-  right?: ReactNode
-  children: ReactNode
   defaultOpen?: boolean
-  className?: string
+  children?: React.ReactNode
+  right?: React.ReactNode
+  icon?: React.ReactNode
 }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
-    <section className={`section ${open ? 'open' : ''} ${className}`}>
-      <div className="section-head">
-        <button className="section-toggle" onClick={() => setOpen((v) => !v)}>
-          <ChevronDown size={13} className="chev" />
-          <span>{title}</span>
-        </button>
-        <div className="section-right">{right}</div>
+    <div className="section">
+      <div className="section-header" onClick={() => setOpen((prev) => !prev)}>
+        {icon && <div className="icon">{icon}</div>}
+        <span>{title}</span>
+        {right && <div className="section-right">{right}</div>}
       </div>
-      {open && <div className="section-body">{children}</div>}
-    </section>
+      {open && <div className="section-content">{children}</div>}
+    </div>
   )
 }
 
@@ -38,6 +36,11 @@ function decimalsFor(step: number): number {
   if (step >= 0.01) return 2
   if (step >= 0.001) return 3
   return 4
+}
+
+export function computePct(value: number, min: number, max: number): number {
+  if (max === min) return 0
+  return ((value - min) / (max - min)) * 100
 }
 
 export function formatValue(value: number, step: number, unit?: string): string {
