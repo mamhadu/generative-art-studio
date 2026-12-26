@@ -87,6 +87,7 @@ import { ShowPanel } from './components/ShowPanel'
 import { CapturePanel, type ExportState, type RecordState } from './components/CapturePanel'
 import { TimelinePanel } from './components/TimelinePanel'
 import type { ParamDef } from './studio/types'
+import { getSyncFactor } from './studio/beatSync'
 
 type Tab = 'controls' | 'fx' | 'show' | 'capture' | 'learn'
 type Size = { width: number; height: number }
@@ -637,6 +638,15 @@ export default function App() {
         setPlayhead(playheadRef.current)
         setSimTime(simTimeRef.current)
         setAudioLevels(levels)
+        const syncFactor = getSyncFactor(audioLevels);
+        if (syncFactor > 0) {
+          const current = studioRef.current;
+          const post = current.post || {};
+          const bloomMod = Math.min(1, 0.5 + syncFactor * 0.5);
+          const chromaMod = Math.min(1, 0.2 + syncFactor * 0.3);
+          post.bloom = Math.min(1, post.bloom + (bloomMod - 0.5) * 0.2);
+          post.chromatic = Math.min(1, post.chromatic + (chromaMod - 0.2) * 0.4);
+        }
         if (transitionRef.current) {
           const t = transitionRef.current
           setTransitionProgress(Math.min(1, Math.max(0, (now - t.startedAt) / Math.max(1, t.duration))))
