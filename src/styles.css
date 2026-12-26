@@ -1762,3 +1762,18 @@ body.show-mode-active { overflow: hidden; }
   .show-hud-actions button { height: 34px; }
   .show-deck-load { padding: 7px 10px; }
 }
+
+.learn-engine-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+.learn-engine-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  background: transparent;
+  color: var(--text-2);
+}
+.learn-engine-card strong { display: block; margin-bottom: 4px; color: var(--text); }
+.learn-engine-card p { margin: 0; font-size: 12px; line-height: 1.4; }

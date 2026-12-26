@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   ArrowLeftRight,
+  BookOpen,
   Camera,
   CircleHelp,
   Download,
@@ -77,6 +78,7 @@ import { loadAutosave, saveAutosave } from './studio/autosave'
 import { initInstallPrompt, isIos, isStandalone, onInstallAvailability, promptInstall } from './studio/pwa'
 import { detectWebGLSupport, engineNeedsWebGL, fallbackEngineFor } from './studio/webgl'
 import { OutputWindow } from './studio/outputWindow'
+import { LearnPanel } from './components/LearnPanel'
 import { useMidiController } from './hooks/useMidi'
 import { EngineStrip, LeftPanel } from './components/LeftPanel'
 import { ParameterPanel } from './components/ParameterPanel'
@@ -86,7 +88,7 @@ import { CapturePanel, type ExportState, type RecordState } from './components/C
 import { TimelinePanel } from './components/TimelinePanel'
 import type { ParamDef } from './studio/types'
 
-type Tab = 'controls' | 'fx' | 'show' | 'capture'
+type Tab = 'controls' | 'fx' | 'show' | 'capture' | 'learn'
 type Size = { width: number; height: number }
 type Transition = {
   engine: EngineInstance
@@ -1712,6 +1714,8 @@ export default function App() {
         actionsRef.current.toggleOutput()
       } else if (key === 'u') {
         actionsRef.current.toggleAudioAuto()
+      } else if (key === 'l') {
+        setTab('learn')
       }
     }
     window.addEventListener('keydown', onKey)
@@ -1930,6 +1934,7 @@ export default function App() {
             <button className={tab === 'fx' ? 'active' : ''} onClick={() => setTab('fx')}><Sparkles size={13} /> FX</button>
             <button className={tab === 'show' ? 'active' : ''} onClick={() => setTab('show')}><Zap size={13} /> Show</button>
             <button className={tab === 'capture' ? 'active' : ''} onClick={() => setTab('capture')}><Video size={13} /> Capture</button>
+            <button className={tab === 'learn' ? 'active' : ''} onClick={() => setTab('learn')}><BookOpen size={13} /> Learn</button>
           </div>
           <div className="right-scroll">
             {tab === 'controls' && (
@@ -2030,6 +2035,9 @@ export default function App() {
                     : audioReloadNote
                 }
               />
+            )}
+            {tab === 'learn' && (
+              <LearnPanel onOpenHelp={() => setHelpOpen(true)} />
             )}
           </div>
         </aside>
