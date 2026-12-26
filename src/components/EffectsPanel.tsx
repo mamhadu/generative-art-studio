@@ -105,7 +105,7 @@ export function EffectsPanel({
           {(['level', 'bass', 'mid', 'treble', 'gate'] as const).map((band) => (
             <div key={band} className="meter">
               <span>{band}</span>
-              <span className="meter-track"><i style={{ width: `${Math.round(levels[band] * 100)}%` }} /></span>
+              <span className="meter-track" style={{ width: `var(--meter-width, 0%)` }}><i /></span>
             </div>
           ))}
         </div>

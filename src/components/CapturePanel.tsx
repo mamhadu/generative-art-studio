@@ -224,12 +224,12 @@ export function CapturePanel({
         </div>
 
         {recState === 'idle' && (
-          <button className="btn record wide" onClick={onStartRecording} disabled={!recordingSupported || !canCapture}>
+          <button type="button" className="btn record wide" onClick={onStartRecording} disabled={!recordingSupported || !canCapture}>
             <span className="rec-dot" /> Start recording
           </button>
         )}
         {recState === 'countdown' && (
-          <button className="btn record wide" onClick={onStopRecording}>
+          <button type="button" className="btn record wide" onClick={onStopRecording}>
             <Square size={12} /> Cancel countdown
           </button>
         )}

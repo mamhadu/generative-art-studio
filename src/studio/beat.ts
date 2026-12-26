@@ -6,6 +6,8 @@
  * `TapTempo` / `tapBpm` provide manual tap-tempo estimation.
  */
 
+import { clamp } from './defaults'
+
 export type BeatInfo = {
   bpm: number
   beatPhase: number
@@ -36,10 +38,6 @@ const MIN_IOI = 0.12
 const MAX_IOI = 2.5
 const ONSET_WINDOW = 7
 const REFRACTORY_SEC = 0.12
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value))
-}
 
 function frac(value: number): number {
   return value - Math.floor(value)

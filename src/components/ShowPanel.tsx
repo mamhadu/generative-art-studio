@@ -148,19 +148,19 @@ export function ShowPanel({
 
       <Section title="Performance" defaultOpen>
         <div className="show-action-grid">
-          <button className={`show-tile ${showMode ? 'active' : ''}`} onClick={onToggleShowMode} title="Show mode (H)">
+          <button type="button" className={`show-tile ${showMode ? 'active' : ''}`} onClick={onToggleShowMode} title="Show mode (H)" aria-label="Show mode">
             <Maximize2 size={15} />
             <span>{showMode ? 'Exit show' : 'Show mode'}</span>
           </button>
-          <button className={`show-tile ${blackout ? 'danger' : ''}`} onClick={onToggleBlackout} title="Blackout (B)">
+          <button type="button" className={`show-tile ${blackout ? 'danger' : ''}`} onClick={onToggleBlackout} title="Blackout (B)" aria-label="Blackout">
             <Square size={15} />
             <span>{blackout ? 'Blackout ON' : 'Blackout'}</span>
           </button>
-          <button className={`show-tile ${freeze ? 'active' : ''}`} onClick={onToggleFreeze} title="Freeze (G)">
+          <button type="button" className={`show-tile ${freeze ? 'active' : ''}`} onClick={onToggleFreeze} title="Freeze (G)" aria-label="Freeze">
             <RefreshCw size={15} />
             <span>{freeze ? 'Frozen' : 'Freeze'}</span>
           </button>
-          <button className={`show-tile ${outputOpen ? 'active' : ''}`} onClick={onToggleOutput} title="Second-screen output (O)">
+          <button type="button" className={`show-tile ${outputOpen ? 'active' : ''}`} onClick={onToggleOutput} title="Second-screen output (O)" aria-label="Second-screen output">
             <MonitorPlay size={15} />
             <span>{outputOpen ? 'Output open' : 'Output window'}</span>
           </button>

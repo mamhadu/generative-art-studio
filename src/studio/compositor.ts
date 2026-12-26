@@ -23,6 +23,9 @@ export class Compositor {
   private scanPattern: CanvasPattern | null = null
   /** Lazily allocated scratch surface used only while A/B crossfading. */
   private crossCanvas: HTMLCanvasElement | null = null
+  /** Cached CSS filter string; invalidated when post params change. */
+  private filterCache: string | null = null
+  private filterCachePost: PostParams | null = null
 
   constructor() {
     this.buildGrain()
@@ -76,6 +79,26 @@ export class Compositor {
       sy = (sourceH - sh) / 2
     }
     return { sx, sy, sw, sh }
+  }
+
+  /** Builds the brightness/contrast filter string, cached per post-params set. */
+  private baseFilter(post: PostParams): string {
+    if (
+      this.filterCache &&
+      this.filterCachePost &&
+      Math.abs(this.filterCachePost.bloom - post.bloom) < 0.001 &&
+      Math.abs(this.filterCachePost.chromatic - post.chromatic) < 0.001 &&
+      Math.abs(this.filterCachePost.brightness - post.brightness) < 0.001 &&
+      Math.abs(this.filterCachePost.contrast - post.contrast) < 0.001
+    ) {
+      return this.filterCache
+    }
+    const filters: string[] = []
+    if (Math.abs((post.brightness ?? 1) - 1) > 0.001) filters.push(`brightness(${post.brightness})`)
+    if (Math.abs((post.contrast ?? 1) - 1) > 0.001) filters.push(`contrast(${post.contrast})`)
+    this.filterCachePost = { ...post }
+    this.filterCache = filters.join(' ')
+    return this.filterCache
   }
 
   /** Clear destination state, paint black, and configure smoothing for the frame. */
@@ -134,10 +157,7 @@ export class Compositor {
         )
       : post.chromatic
 
-    const filters: string[] = []
-    if (Math.abs((post.brightness ?? 1) - 1) > 0.001) filters.push(`brightness(${post.brightness})`)
-    if (Math.abs((post.contrast ?? 1) - 1) > 0.001) filters.push(`contrast(${post.contrast})`)
-    if (filters.length) ctx.filter = filters.join(' ')
+    const filters = this.baseFilter(post)
 
     ctx.globalCompositeOperation = 'source-over'
     this.drawCropped(ctx, base, crop, w, h, 1)
@@ -146,9 +166,9 @@ export class Compositor {
       const off = 1.5 + effectiveChromatic * 10
       ctx.globalCompositeOperation = 'screen'
       ctx.globalAlpha = Math.min(0.6, effectiveChromatic * 0.55)
-      ctx.filter = `${filters.join(' ')} hue-rotate(80deg) saturate(2.4)`.trim()
+      ctx.filter = `${filters} hue-rotate(80deg) saturate(2.4)`.trim()
       ctx.drawImage(base, crop.sx, crop.sy, crop.sw, crop.sh, -off, 0, w, h)
-      ctx.filter = `${filters.join(' ')} hue-rotate(-70deg) saturate(2.4)`.trim()
+      ctx.filter = `${filters} hue-rotate(-70deg) saturate(2.4)`.trim()
       ctx.drawImage(base, crop.sx, crop.sy, crop.sw, crop.sh, off, 0, w, h)
       ctx.globalAlpha = 1
       ctx.filter = 'none'

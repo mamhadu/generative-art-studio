@@ -18,6 +18,12 @@ function zeroLevels(active: boolean): AudioLevels {
   }
 }
 
+// Silence gate envelope coefficients (attack fast, release slow).
+const GATE_ATTACK = 0.45
+const GATE_RELEASE = 0.035
+const GATE_THRESHOLD = 0.04
+const GATE_RANGE = 0.18
+
 function clockSeconds(): number {
   return (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000
 }
@@ -34,6 +40,8 @@ export class AudioEngine {
   private recordDest: MediaStreamAudioDestinationNode | null = null
   private hasSource = false
   private session = 0
+  /** Guards against concurrent startMic/startSystemAudio/startFile calls. */
+  private starting = false
   private freq = new Uint8Array(0)
   private wave = new Uint8Array(0)
   private prevFreq = new Uint8Array(0)
@@ -71,24 +79,30 @@ export class AudioEngine {
   }
 
   async startMic(): Promise<void> {
-    this.stop()
-    const token = this.session
-    const context = this.ensureContext()
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    })
-    if (token !== this.session) {
-      stream.getTracks().forEach((track) => track.stop())
-      return
+    if (this.starting) return
+    this.starting = true
+    try {
+      this.stop()
+      const token = this.session
+      const context = this.ensureContext()
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      })
+      if (token !== this.session) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      this.micStream = stream
+      const source = context.createMediaStreamSource(stream)
+      const analyser = this.buildAnalyser(context)
+      source.connect(analyser)
+      this.mediaSource = source
+      this.analyser = analyser
+      this.hasSource = true
+      this.resetMeters(true)
+    } finally {
+      this.starting = false
     }
-    this.micStream = stream
-    const source = context.createMediaStreamSource(stream)
-    const analyser = this.buildAnalyser(context)
-    source.connect(analyser)
-    this.mediaSource = source
-    this.analyser = analyser
-    this.hasSource = true
-    this.resetMeters(true)
   }
 
   /**
@@ -97,40 +111,46 @@ export class AudioEngine {
    * it is never routed to the speakers.
    */
   async startSystemAudio(): Promise<void> {
-    const mediaDevices = navigator.mediaDevices
-    if (!mediaDevices || typeof mediaDevices.getDisplayMedia !== 'function') {
-      throw new Error(
-        'System audio capture is not supported in this browser. Use Chrome or Edge on desktop, or choose an audio file or microphone.',
-      )
-    }
-    this.stop()
-    const token = this.session
-    const context = this.ensureContext()
-    let stream: MediaStream
+    if (this.starting) return
+    this.starting = true
     try {
-      stream = await mediaDevices.getDisplayMedia({ video: true, audio: true })
-    } catch (error) {
-      // Preserve the browser's cancellation / permission error for the caller.
-      throw error
+      const mediaDevices = navigator.mediaDevices
+      if (!mediaDevices || typeof mediaDevices.getDisplayMedia !== 'function') {
+        throw new Error(
+          'System audio capture is not supported in this browser. Use Chrome or Edge on desktop, or choose an audio file or microphone.',
+        )
+      }
+      this.stop()
+      const token = this.session
+      const context = this.ensureContext()
+      let stream: MediaStream
+      try {
+        stream = await mediaDevices.getDisplayMedia({ video: true, audio: true })
+      } catch (error) {
+        // Preserve the browser's cancellation / permission error for the caller.
+        throw error
+      }
+      if (token !== this.session) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      const audioTracks = stream.getAudioTracks()
+      if (audioTracks.length === 0) {
+        stream.getTracks().forEach((track) => track.stop())
+        throw new Error('No audio was shared. Choose a tab/screen and enable "Share audio".')
+      }
+      this.displayStream = stream
+      const audioStream = new MediaStream(audioTracks)
+      const source = context.createMediaStreamSource(audioStream)
+      const analyser = this.buildAnalyser(context)
+      source.connect(analyser)
+      this.mediaSource = source
+      this.analyser = analyser
+      this.hasSource = true
+      this.resetMeters(true)
+    } finally {
+      this.starting = false
     }
-    if (token !== this.session) {
-      stream.getTracks().forEach((track) => track.stop())
-      return
-    }
-    const audioTracks = stream.getAudioTracks()
-    if (audioTracks.length === 0) {
-      stream.getTracks().forEach((track) => track.stop())
-      throw new Error('No audio was shared. Choose a tab/screen and enable "Share audio".')
-    }
-    this.displayStream = stream
-    const audioStream = new MediaStream(audioTracks)
-    const source = context.createMediaStreamSource(audioStream)
-    const analyser = this.buildAnalyser(context)
-    source.connect(analyser)
-    this.mediaSource = source
-    this.analyser = analyser
-    this.hasSource = true
-    this.resetMeters(true)
   }
 
   async startFile(file: File, volume = 0.8): Promise<void> {
@@ -311,8 +331,8 @@ export class AudioEngine {
     // Silence gate envelope: attacks with the music (so hits appear instantly)
     // but releases slowly, so quiet passages and gaps between beats stay lit
     // while true silence (level ~0) fades the screen to black over ~1s.
-    this.gateEnv += (target.level - this.gateEnv) * (target.level > this.gateEnv ? 0.45 : 0.035)
-    const g = Math.min(1, Math.max(0, (this.gateEnv - 0.04) / 0.18))
+    this.gateEnv += (target.level - this.gateEnv) * (target.level > this.gateEnv ? GATE_ATTACK : GATE_RELEASE)
+    const g = Math.min(1, Math.max(0, (this.gateEnv - GATE_THRESHOLD) / GATE_RANGE))
     const gate = g * g * (3 - 2 * g)
     const beatInfo = this.beat.update(
       clockSeconds(),

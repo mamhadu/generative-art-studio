@@ -32,6 +32,14 @@ export function hexToRgb(hex: string): RGB {
   const n = parseInt(value, 16)
   const rgb: RGB = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
   hexCache.set(hex, rgb)
+  // LRU cache: keep max 20 entries
+  if (hexCache.size > 20) {
+    // Remove oldest entry (first inserted)
+    const firstKey = hexCache.keys().next().value
+    if (firstKey !== undefined) {
+      hexCache.delete(firstKey)
+    }
+  }
   return rgb
 }
 
